@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
@@ -6,6 +7,7 @@ import {
   setReplyPayloadMetadata,
   shouldKeepPayloadDuringSilentTurn,
 } from "../auto-reply/reply-payload.js";
+import { settleProgressVisibilityCallbackResult } from "../channels/progress-visibility.js";
 import {
   emitAgentEventWithAssistantSourceIfCurrent,
   readAgentAssistantSource,
@@ -116,8 +118,26 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
         drainPartialReply(scope);
       }
     };
+    const messageStartIndex = state.assistantMessageStartIndex;
+    const hasVisibleText = Boolean(data.text?.trim());
     runBestEffortCallback({
-      callback: () => params.onPartialReply?.(data),
+      callback: () => {
+        const result = params.onPartialReply?.(data);
+        if (!hasVisibleText || !params.onPartialReply) {
+          return result;
+        }
+        if (isPromiseLike(result)) {
+          return settleProgressVisibilityCallbackResult(result).then((observed) => {
+            if (observed.visible) {
+              state.markPreToolTextVisible(messageStartIndex);
+            }
+          });
+        }
+        if (result !== false) {
+          state.markPreToolTextVisible(messageStartIndex);
+        }
+        return result;
+      },
       label: "assistant partial reply",
       log,
       pending: pendingPartialReplyTasks,

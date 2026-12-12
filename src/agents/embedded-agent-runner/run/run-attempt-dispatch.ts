@@ -644,6 +644,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     onCommentaryText: params.onCommentaryText,
     onBlockReply: params.onBlockReply,
     onBlockReplyFlush: params.onBlockReplyFlush,
+    blockStreamingEnabled: params.blockStreamingEnabled,
     blockReplyBreak: params.blockReplyBreak,
     blockReplyChunking: params.blockReplyChunking,
     onReasoningStream: params.onReasoningStream,

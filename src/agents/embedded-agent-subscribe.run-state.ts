@@ -26,6 +26,7 @@ import { collectAgentInternalEventMedia } from "./internal-events.js";
 import type { McpConnectAction } from "./mcp-connect-action.js";
 import type { McpAppChannelView } from "./mcp-ui-resource.js";
 import type { ReplyDeliveryState } from "./reply-completion.js";
+import type { AgentMessage } from "./runtime/index.js";
 import { ToolActivityPresentation } from "./tool-activity-presentation.js";
 import type { ToolErrorSummary } from "./tool-error-summary.js";
 
@@ -196,6 +197,27 @@ export class EmbeddedAgentSubscribeState {
   assistantMessageStartIndex = 0;
   /** Physical message whose pre-tool text already reached onCommentaryText. */
   commentaryMessageStartIndex = -1;
+  visiblePreToolMessageStartIndex = -1;
+  pendingPreToolWithheld?: Extract<AgentMessage, { role: "assistant" }> = undefined;
+  lastWithheldPreToolAssistant?: Extract<AgentMessage, { role: "assistant" }> = undefined;
+
+  markPreToolTextVisible(
+    messageStartIndex: number,
+    message?: Extract<AgentMessage, { role: "assistant" }>,
+  ): void {
+    this.visiblePreToolMessageStartIndex = messageStartIndex;
+    const target = message ?? this.lastAssistant;
+    if (this.pendingPreToolWithheld && (!target || this.pendingPreToolWithheld === target)) {
+      this.pendingPreToolWithheld = undefined;
+    }
+    if (
+      this.lastWithheldPreToolAssistant &&
+      (!target || this.lastWithheldPreToolAssistant === target)
+    ) {
+      delete this.lastWithheldPreToolAssistant.openclawDelivery?.preToolTextWithheld;
+      this.lastWithheldPreToolAssistant = undefined;
+    }
+  }
   /** Input snapshot for the physical assistant message, shared by all its blocks. */
   declare assistantReplyToId?: string;
   lastAssistantStreamContentIndex?: number = undefined;
