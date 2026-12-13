@@ -524,10 +524,160 @@ media:
 }
 ```
 
+The [speech to text](#speech-to-text) registration does not change any of this: image and video routing for a configured llmman provider is the same with or without a speech entry, and a `tools.media.models` entry without `capabilities` is never used for audio.
+
 OpenClaw rejects image-description requests for models not marked
 image-capable. Slow local vision models can need a longer image-understanding
 timeout than hosted models; `models.providers.llmman.timeoutSeconds` still
 governs the underlying HTTP request for normal model calls.
+
+## Speech to text
+
+llmman can do the speech to text step for voice notes and Talk dictation while a hosted model, such as an Anthropic model, writes the replies. The recording is transcribed by a speech model on your own llmman server. Only the transcript text goes on to the agent's hosted model, so the audio never leaves your network. A small speech model is enough: transcription needs far less memory than a chat model and runs on a CPU.
+
+This page is verified against [llmman v0.1.801](https://github.com/llmmanorg/llmman/releases/tag/v0.1.801) (commit `f0cb043`). The speech models below were run through OpenClaw on that build, on an aarch64 Linux host with an NVIDIA GB10 GPU, and `nvidia/nemotron-speech-streaming-en-0.6b` also on an x86_64 CPU-only host. The 0.1.7xx releases before 0.1.756 cannot serve the Nemotron speech models; update llmman first.
+
+<Steps>
+  <Step title="Pull a speech model">
+    ```bash
+    llmman pull hf.co/nvidia/nemotron-speech-streaming-en-0.6b
+    ```
+
+    This downloads about 700 MB and loads on the first request. It transcribes English only. For other languages use `hf.co/nvidia/nemotron-3.5-asr-streaming-0.6b` (about 742 MB); the models below were only tried on English audio.
+
+  </Step>
+  <Step title="Name the model for audio">
+    Keep the agent on its hosted model and add one audio entry that points at llmman:
+
+    ```json5
+    {
+      agents: {
+        defaults: {
+          model: { primary: "anthropic/<your-model>" },
+        },
+      },
+      models: {
+        providers: {
+          llmman: {
+            baseUrl: "http://127.0.0.1:17434/v1",
+            models: [],
+          },
+        },
+      },
+      tools: {
+        media: {
+          models: [
+            {
+              provider: "llmman",
+              model: "hf.co/nvidia/nemotron-speech-streaming-en-0.6b",
+              capabilities: ["audio"],
+            },
+          ],
+          audio: { enabled: true },
+        },
+      },
+    }
+    ```
+
+    `agents.defaults.model.primary` is whichever hosted model you already use. The `models.providers.llmman` entry only carries the address, so the speech request goes to the right server. It lists no chat models.
+
+  </Step>
+  <Step title="Check it">
+    ```bash
+    openclaw infer audio transcribe --file ./memo.ogg --json
+    openclaw infer audio providers
+    ```
+
+    `transcribe` prints `"provider": "llmman"` and the transcript. `providers` lists `llmman` as available and selected once the entry above names a model and its address is loopback or has a key. To try a model without editing config, pass it directly: `openclaw infer audio transcribe --file ./memo.ogg --model llmman/hf.co/nvidia/nemotron-speech-streaming-en-0.6b`.
+
+  </Step>
+</Steps>
+
+From then on, inbound voice notes (channels, WebChat and the phone apps' recorded voice notes) and `openclaw infer audio transcribe` go through the same entry. For Talk dictation, also set `talk.transcription.provider` to `media-understanding`; see [Talk mode](/nodes/talk).
+
+```json5
+{
+  talk: { transcription: { provider: "media-understanding" } },
+}
+```
+
+### Remote or keyed server
+
+A server on another machine or one started with `LLMMAN_API_KEYS` needs its address and key on the provider entry. A key set on the daemon is enforced on loopback too.
+
+```json5
+{
+  models: {
+    providers: {
+      llmman: {
+        baseUrl: "http://gpu-box.local:17434/v1",
+        apiKey: "${LLMMAN_API_KEY}",
+        headers: { "x-team": "voice" },
+        models: [],
+      },
+    },
+  },
+}
+```
+
+OpenClaw sends the key as a bearer token with every speech request and also sends `headers`. The address is the `baseUrl` on the `tools.media.models` entry if it has one, otherwise `tools.media.audio.baseUrl`, otherwise `models.providers.llmman.baseUrl`, otherwise `http://127.0.0.1:17434/v1`. That one address decides whether a key is needed and is where the audio goes. A loopback address (`127.0.0.1`, `localhost`, `::1`) needs no key. For any other address without a key OpenClaw sends nothing and stops with `llmman speech to text will not send audio to <address> without an API key`. A configured `Authorization` header does not count as a key. The placeholder `llmman-local`, which the setup flow tells local chat users to save, is not a key for a speech address that is not loopback: it counts as no key there, so the recording is not sent. It still works unchanged on loopback, for chat and for speech. OpenClaw allows loopback and private network addresses for llmman speech requests, so a server on your LAN works (with a key). Set `models.providers.llmman.request.allowPrivateNetwork: false` to refuse them; a loopback, `.local` or private IP address then gets no request and the error `Blocked hostname or private/internal/special-use IP address`.
+
+`openclaw infer audio providers` and Talk show `llmman` as available only when the request could be made: the entry names a model, the address is loopback or a real key is configured for it, and `request.allowPrivateNetwork` does not refuse the address. OpenClaw decides this from the configuration and does not contact the server, so a stopped server still shows as available.
+
+### Models tried
+
+Each ran through `openclaw infer audio transcribe` on llmman v0.1.801, with and without an API key on the daemon. Times are the daemon's answer for 4 to 45 second clips once the model was loaded.
+
+| Model                                             | Answered by               | Size on disk | Result                                                                                                                                                                                                                    |
+| ------------------------------------------------- | ------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hf.co/nvidia/nemotron-speech-streaming-en-0.6b`  | llmman's own speech model | 0.7 GB       | Best of the set: the same words on every run, 0.1 to 0.9 s on the GPU host and 0.5 to 3.9 s on a 16-core CPU. English only.                                                                                               |
+| `hf.co/nvidia/nemotron-3.5-asr-streaming-0.6b`    | llmman's own speech model | 0.7 GB       | About as fast, a little less accurate on the English clips. Takes a `language` hint for other languages (not tried).                                                                                                      |
+| `hf.co/ggml-org/Voxtral-Mini-3B-2507-GGUF:Q4_K_M` | llama-server pass-through | 3.2 GB       | Works, 0.5 to 2.5 s. It is a chat model with an audio projector, so output varies between runs: it can drop filler words, add quotes, or turn "three thirty" into "3:30".                                                 |
+| `gemma4:12b`                                      | llama-server pass-through | 7.3 GB       | Reports the `audio` capability and transcribes, 2 to 14 s per clip. Output varies between runs, and it once produced no answer for a 45 second clip within 150 s. Not recommended when a small speech model is available. |
+
+A speech model that llmman answers itself is the better choice: it is smaller, faster and gives the same transcript each time. Chat models with an audio projector also work, but they are slower and can reword what was said.
+
+### How it works and limits
+
+- **Name the model.** The llmman audio provider has no default model, because every pulled speech model is your choice. Add an entry to `tools.media.models` with `capabilities: ["audio"]` and a `model`, or pass `--model llmman/<model>`. An entry without a model fails with a message saying so.
+- **Auto-detection never picks llmman.** Automatic audio selection skips llmman for every host. A host that uses llmman only for chat keeps its current provider or local transcription tool, and OpenClaw sends no speech request to llmman. See [Audio and voice notes](/nodes/audio#auto-detection-default).
+- **ffmpeg converts the audio.** llmman's own speech models accept only 16 kHz mono PCM16 WAV, and llama-server pass-through models do not decode OGG, M4A or WebM. OpenClaw therefore converts every recording that is not already such a WAV with `ffmpeg` before it uploads it. Voice notes (OGG Opus, M4A, WebM) and Talk dictation (8 kHz) need `ffmpeg` on the Gateway host's `PATH`. Without it the request fails with an error that names `ffmpeg`.
+- **Length.** OpenClaw's audio input limit is 20 MB (`tools.media.audio.maxBytes`). llmman accepts up to an hour of audio and 112 MiB of WAV.
+- **Timeout.** Speech requests use `tools.media.audio.timeoutSeconds` (60 by default). Chat models used for transcription, such as `gemma4:12b`, can need more on long clips, and the first request after a model loads is slower.
+- **Language.** `tools.media.audio.language` is sent as the `language` hint. The English Nemotron model accepts only English values and answers other values with a `400`.
+- **No prompt.** OpenClaw sends no transcription prompt unless you set one; the Nemotron speech models reject one.
+
+### Speech to text troubleshooting
+
+<AccordionGroup>
+  <Accordion title="llmman is not reachable at ...">
+    Nothing answered at the address. Start the server with `llmman serve`, or fix `models.providers.llmman.baseUrl`. Through an SSH port forward, check the forward is still running.
+  </Accordion>
+  <Accordion title="HTTP 404: model ... not found">
+    The model is not pulled on that server. Pull it there (`llmman pull hf.co/nvidia/nemotron-speech-streaming-en-0.6b`) and check the spelling against `llmman list`. A full `hf.co/...` name works with or without the `:latest` tag.
+  </Accordion>
+  <Accordion title="HTTP 401: this llmman serve requires an API key">
+    The daemon was started with `LLMMAN_API_KEYS`. Set `models.providers.llmman.apiKey` to one of those keys. A rejected key and a missing key give the same answer.
+  </Accordion>
+  <Accordion title="llmman speech to text will not send audio to ... without an API key">
+    The address in use (see [Remote or keyed server](#remote-or-keyed-server)) is not a loopback address and no key is configured, so OpenClaw sent nothing. The local placeholder `llmman-local` does not count as a key for such an address. Set `models.providers.llmman.apiKey`, or `LLMMAN_API_KEY` in the Gateway environment, to a key from the daemon's `LLMMAN_API_KEYS`, or use a loopback address. If the address is not the one you expect, check `baseUrl` on the `tools.media.models` entry and under `tools.media.audio`: they win over the provider entry.
+  </Accordion>
+  <Accordion title="Blocked hostname or private/internal/special-use IP address">
+    `models.providers.llmman.request.allowPrivateNetwork` is `false`, and the speech address is loopback or a private address, so OpenClaw sent nothing. Remove the setting or set it to `true` to use a local or LAN llmman server. `openclaw infer audio providers` shows `llmman` as not available in this state.
+  </Accordion>
+  <Accordion title="llmman speech to text needs a model">
+    The audio entry has no `model`. Add the speech model's name to the `tools.media.models` entry.
+  </Accordion>
+  <Accordion title="ffmpeg is missing or could not convert the audio">
+    Install `ffmpeg` on the Gateway host (`apt install ffmpeg`, `dnf install ffmpeg` or `brew install ffmpeg`). A WAV file that is already 16 kHz mono PCM16 does not need it.
+  </Accordion>
+  <Accordion title="Request timed out">
+    Raise `tools.media.audio.timeoutSeconds`, or use a speech model that llmman answers itself: it transcribed a 45 second clip in under a second on a GPU and in under 4 seconds on a CPU.
+  </Accordion>
+  <Accordion title="Voice notes are not transcribed by llmman">
+    Run `openclaw infer audio providers`. `llmman` must show as available. If it does not, `tools.media.models` has no entry with `provider: "llmman"` and a `model`, or the address is not loopback and has no key. Entries listed in `tools.media.models` replace automatic detection for every provider, so add your other transcription providers or CLIs to that list as fallbacks.
+  </Accordion>
+</AccordionGroup>
 
 ## Configuration
 

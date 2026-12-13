@@ -1,8 +1,11 @@
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
+import {
+  LLMMAN_DEFAULT_BASE_URL,
+  llmmanMediaUnderstandingProvider,
+} from "./audio-transcription.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 const PROVIDER_ID = "llmman";
-const LLMMAN_DEFAULT_BASE_URL = "http://127.0.0.1:17434/v1";
 
 // Display name only (ids are unchanged): drop docker.io/, its ai/ namespace and :latest.
 export function formatLlmmanModelName(id: string): string {
@@ -14,6 +17,9 @@ export default defineSingleProviderPluginEntry({
   name: "llmman Provider",
   description: "Bundled llmman provider plugin",
   manifest,
+  register(api) {
+    api.registerMediaUnderstandingProvider(llmmanMediaUnderstandingProvider);
+  },
   provider: {
     label: manifest.providerNames.llmman,
     docsPath: "/providers/llmman",
