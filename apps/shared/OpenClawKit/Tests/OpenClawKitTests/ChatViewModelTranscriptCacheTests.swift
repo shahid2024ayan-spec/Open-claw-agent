@@ -32,16 +32,19 @@ private func historyPayload(
 private actor TestTranscriptCache: OpenClawChatTranscriptCache {
     private var transcripts: [String: [OpenClawChatMessage]]
     private var sessions: [OpenClawChatSessionEntry]
+    private let transcriptGate: OutboxTestGate?
     private let loadSessionsHook: (@Sendable () async -> Void)?
     private(set) var storedTranscripts: [[OpenClawChatMessage]] = []
 
     init(
         transcripts: [String: [OpenClawChatMessage]] = [:],
         sessions: [OpenClawChatSessionEntry] = [],
+        transcriptGate: OutboxTestGate? = nil,
         loadSessionsHook: (@Sendable () async -> Void)? = nil)
     {
         self.transcripts = transcripts
         self.sessions = sessions
+        self.transcriptGate = transcriptGate
         self.loadSessionsHook = loadSessionsHook
     }
 
@@ -56,7 +59,8 @@ private actor TestTranscriptCache: OpenClawChatTranscriptCache {
     }
 
     func loadTranscript(sessionKey: String) async -> [OpenClawChatMessage] {
-        self.transcripts[sessionKey] ?? []
+        await self.transcriptGate?.wait()
+        return self.transcripts[sessionKey] ?? []
     }
 
     func storeSessions(_ sessions: [OpenClawChatSessionEntry]) async {
@@ -381,6 +385,91 @@ struct ChatViewModelTranscriptCacheTests {
         #expect(await MainActor.run { vm.sessionId == "sess-live" })
         #expect(await visibleTexts(vm) == ["cached question", "live answer", "newer turn"])
         #expect(await MainActor.run { !vm.isShowingCachedTranscript })
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
+    func `offline history preserves queued media and recall in either load order`(cacheFirst: Bool) async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let now = Date().timeIntervalSince1970
+        let photo = OpenClawChatOutboxAttachment(
+            type: "image", mimeType: "image/jpeg", fileName: "photo.jpg", data: Data([0xFF, 0xD8, 0xFF, 0xD9]))
+        let audio = OpenClawChatOutboxAttachment(
+            type: "audio", mimeType: "audio/mp4", fileName: "clip.m4a", data: Data([1, 2]), durationSeconds: 4.5)
+        let first = outboxCommand(id: "first", text: "Question", attachments: [photo, audio], createdAt: now)
+        let second = outboxCommand(id: "second", text: "Next", createdAt: now + 1)
+        try #require(await store.enqueueCommand(first))
+        try #require(await store.enqueueCommand(second))
+        var saved = cacheMessage(role: "user", text: first.text, timestamp: 1000, idempotencyKey: "first:user")
+        saved.content += first.attachments.map {
+            .sentAttachment(
+                type: $0.type,
+                mimeType: $0.mimeType,
+                fileName: $0.fileName,
+                data: $0.data,
+                durationSeconds: nil)
+        }
+        let history = [
+            cacheMessage(role: "user", text: "Earlier", timestamp: 500),
+            saved,
+            cacheMessage(role: "assistant", text: "Answer", timestamp: 2000),
+            cacheMessage(role: "user", text: "Later", timestamp: 3000),
+        ]
+        await store.storeCanonicalTranscript(
+            sessionKey: "main", agentID: nil, messages: history, canonicalMessageIdempotencyKeys: ["first:user"])
+        let rows = await store.loadTranscript(sessionKey: "main")
+        try #require(rows.count == 4)
+        #expect(rows[1].content.allSatisfy { $0.content == nil })
+        let gate = OutboxTestGate()
+        let outbox = ScriptedOutbox(base: store)
+        if cacheFirst { await outbox.holdNextLoad() }
+        let cache = TestTranscriptCache(transcripts: ["main": rows], transcriptGate: cacheFirst ? nil : gate)
+        let vm = await makeOutboxViewModel(
+            transport: OutboxTestTransport(healthy: false),
+            outbox: outbox,
+            transcriptCache: cache,
+            activeAgentID: nil,
+            sessionRoutingContract: nil)
+        defer { vm.detachTransport() }
+        vm.load()
+        if cacheFirst {
+            await vm.transcriptCacheReadTask?.value
+        } else {
+            try await waitForOutboxState { vm.hasRestoredOutboxMessages }
+        }
+        let visibleIDs = vm.messages.map(\.id)
+        vm.input = "Draft"
+        #expect(vm.recallPreviousInput(caretOnFirstLine: true))
+        #expect(vm.input == (cacheFirst ? "Later" : "Next"))
+        await outbox.releaseSnapshot()
+        await gate.release()
+        try await waitForOutboxState { vm.hasRestoredOutboxMessages }
+        await vm.transcriptCacheReadTask?.value
+        await vm.bootstrapTask?.value
+        #expect(vm.isShowingCachedTranscript)
+        #expect(await visibleTexts(vm) == ["Earlier", "Question", "Answer", "Later", "Next"])
+        #expect(vm.messages.map(\.id).filter { visibleIDs.contains($0) } == visibleIDs)
+        #expect(vm.messages.compactMap { vm.outboxState(for: $0.id) } == [.queued, .queued])
+        let pending = try #require(vm.messages.first { $0.idempotencyKey == "first:user" })
+        let image = try #require(pending.content.first { $0.mediaKind == .image })
+        #expect(image.content?.stringValue == photo.data.base64EncodedString())
+        #if os(iOS)
+        #expect(ChatUserImageSource(image)?.local?.data == photo.data)
+        #endif
+        #expect(pending.content.first { $0.mediaKind == .audio }?.durationSeconds == audio.durationSeconds)
+        if cacheFirst {
+            #expect(vm.recallNextInput())
+            #expect(vm.input == "Next")
+        }
+        for expected in ["Later", "Question", "Earlier"] {
+            #expect(vm.recallPreviousInput(caretOnFirstLine: true))
+            #expect(vm.input == expected)
+        }
+        for expected in ["Question", "Later", "Next", "Draft"] {
+            #expect(vm.recallNextInput())
+            #expect(vm.input == expected)
+        }
+        #expect(await store.loadCommands() == [first, second])
     }
 
     @Test func `offline cold open keeps cached transcript browsable`() async throws {
