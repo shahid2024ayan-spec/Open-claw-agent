@@ -13,8 +13,10 @@ import type { ComposerActivityLayout } from "./chat-transcript-layout-owner.ts";
 
 type OpenActivity = (source: HTMLButtonElement) => void;
 
-/** Mount only in the native mobile presentation branch, not a narrow desktop pane. */
+/** Mount in the native mobile presentation or the Home dock, not a narrow desktop pane. */
 export type ChatActivityPillsProps = {
+  /** Pills navigate instead of opening details: pull requests on GitHub, others here. */
+  navigate?: () => void;
   onLayout?: (layout: ComposerActivityLayout, detached?: boolean) => void;
   presented: boolean;
   approvalPending: boolean;
