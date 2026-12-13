@@ -1,11 +1,74 @@
 import path from "node:path";
 import { expect, it } from "vitest";
-import { isTransientSqliteBackupPath, isVolatileBackupPath } from "./backup-volatile-filter.js";
+import {
+  isTransientSqliteBackupPath,
+  isVolatileBackupPath,
+  matchChromiumCachePath,
+} from "./backup-volatile-filter.js";
 
 const stateDir = "/opt/openclaw/state";
 const plan = { stateDirs: [stateDir] };
+const browserRoot = `${stateDir}/browser/openclaw/user-data`;
 const expectVolatile = (relative: string, expected: boolean, root = stateDir) =>
   expect(isVolatileBackupPath(`${root}/${relative}`, { stateDirs: [root] })).toBe(expected);
+
+it.each([
+  [`${browserRoot}/Default/Cache`, `${browserRoot}/Default/Cache`, true],
+  [`${browserRoot}/Default/Cache/project/notes.txt`, `${browserRoot}/Default/Cache`, true],
+  [`${browserRoot}/Default/Code Cache/js/abc.123`, `${browserRoot}/Default/Code Cache`, true],
+  // Only the managed-profile position counts; a cache-shaped profile root, a
+  // process-wide shader cache, and a deeper cache-named directory are all archived.
+  [`${browserRoot}/Cache/Bookmarks`, null, false],
+  [`${browserRoot}/ShaderCache/cache.dat`, null, false],
+  [`${browserRoot}/Default/Extensions/abc/Cache/file`, null, false],
+  [`${browserRoot}/Default/Bookmarks`, null, false],
+  [`${stateDir}/agents/main/notes.txt`, null, false],
+])("classifies %s as a prunable Chromium cache path=%s", (p, expectedRoot, expected) => {
+  const match = matchChromiumCachePath(p, plan);
+  expect(match?.root ?? null).toBe(expectedRoot);
+  expect(match?.prunable ?? false).toBe(expected);
+});
+
+it.each([
+  // `browser.extraArgs` is appended after OpenClaw's own `--user-data-dir`, and Chromium
+  // keeps the last switch, so an operator can relocate the data root onto — or below — a
+  // cache position. Either way that position holds durable profile data.
+  [`--user-data-dir=${browserRoot}/Default/Cache`, `${browserRoot}/Default/Cache`],
+  [`--user-data-dir=${browserRoot}/Default/Cache/profile-data`, `${browserRoot}/Default/Cache`],
+  [
+    `--user-data-dir=${browserRoot}/Default/Cache/profile-data`,
+    `${browserRoot}/Default/Cache/profile-data/Default/Bookmarks`,
+  ],
+  // A value the backup cannot resolve is not evidence that the tree is disposable.
+  ["--user-data-dir", `${browserRoot}/Default/Cache`],
+  ["--user-data-dir=relative-profile", `${browserRoot}/Default/Cache`],
+])("keeps the cache position archived for extraArgs %s", (arg, p) => {
+  const match = matchChromiumCachePath(p, { stateDirs: [stateDir], chromiumExtraArgs: [arg] });
+  expect(match?.root ?? null).toBe(`${browserRoot}/Default/Cache`);
+  expect(match?.prunable).toBe(false);
+});
+
+it.each([
+  ["--window-size=1920,1080", `${browserRoot}/Default/GPUCache/file_0`],
+  [`--user-data-dir=${browserRoot}`, `${browserRoot}/Default/Cache/file`],
+  [`--user-data-dir=${browserRoot}/`, `${browserRoot}/Default/Code Cache/js/abc.123`],
+  // The redirect lands outside this profile, so nothing below the cache position is live.
+  ["--user-data-dir=/srv/chrome-profile", `${browserRoot}/Default/Cache/file`],
+  // A sibling cache is still a cache when the redirect names another cache directory.
+  [`--user-data-dir=${browserRoot}/Default/Cache`, `${browserRoot}/Default/Code Cache/js/abc.123`],
+])("still prunes the default layout for extraArgs %s", (arg, p) => {
+  const match = matchChromiumCachePath(p, { stateDirs: [stateDir], chromiumExtraArgs: [arg] });
+  expect(match?.prunable).toBe(true);
+});
+
+it("honors the last --user-data-dir the launcher forwards", () => {
+  const last = `${browserRoot}/Default/Cache`;
+  const match = matchChromiumCachePath(`${last}/Default/Bookmarks`, {
+    stateDirs: [stateDir],
+    chromiumExtraArgs: [`--user-data-dir=${browserRoot}`, `--user-data-dir=${last}`],
+  });
+  expect(match?.prunable).toBe(false);
+});
 
 it.each([
   [`${stateDir}/ipc/gateway.sock`, true],
@@ -27,6 +90,43 @@ it.each([
   [`${stateDir}/delivery-queue/subdir/job.json`, true],
   [`${stateDir}/delivery-queue/README.md`, false],
   ["/tmp/delivery-queue/file.json", false],
+  // Chromium regenerable caches under browser/<profile>/user-data/
+  [`${stateDir}/browser/openclaw/user-data/Default/Cache`, true],
+  [`${stateDir}/browser/openclaw/user-data/Default/Cache/index`, true],
+  [`${stateDir}/browser/openclaw/user-data/Default/Cache/Cache_Data/data_1`, true],
+  [`${stateDir}/browser/openclaw/user-data/Default/Code Cache`, true],
+  [`${stateDir}/browser/openclaw/user-data/Default/Code Cache/js/abc.123`, true],
+  [`${stateDir}/browser/openclaw/user-data/Default/GPUCache/file_0`, true],
+  [`${stateDir}/browser/openclaw/user-data/Default/DawnGraphiteCache/data_0`, true],
+  [`${stateDir}/browser/openclaw/user-data/Default/DawnWebGPUCache/entry`, true],
+  // Chromium writes ShaderCache/GrShaderCache process-wide under user-data/, the
+  // ambiguous position, so they stay archived there and are never a profile cache.
+  [`${stateDir}/browser/openclaw/user-data/ShaderCache/cache.dat`, false],
+  [`${stateDir}/browser/openclaw/user-data/GrShaderCache/log.txt`, false],
+  [`${stateDir}/browser/openclaw/user-data/Default/ShaderCache/cache.dat`, false],
+  // A second profile shares the same cache rules.
+  [`${stateDir}/browser/other/user-data/Default/Cache/file`, true],
+  // `browser.extraArgs` is forwarded and Chromium accepts any `--profile-directory`,
+  // so a cache-shaped name at the user-data root is a profile, not a regenerable
+  // cache. Its durable data must survive a verified backup.
+  [`${stateDir}/browser/openclaw/user-data/Cache/Bookmarks`, false],
+  [`${stateDir}/browser/openclaw/user-data/Cache/Preferences`, false],
+  [`${stateDir}/browser/openclaw/user-data/GPUCache/Bookmarks`, false],
+  [`${stateDir}/browser/openclaw/user-data/Code Cache/History`, false],
+  [`${stateDir}/browser/openclaw/user-data/ShaderCache/Preferences`, false],
+  // Cache API storage has no network copy; an offline response must stay archived.
+  [`${stateDir}/browser/openclaw/user-data/Default/Service Worker/CacheStorage/file`, false],
+  [`${stateDir}/browser/openclaw/user-data/Default/Service Worker/CacheStorage`, false],
+  [`${stateDir}/browser/openclaw/user-data/Default/WebStorage/bucket/CacheStorage/file`, false],
+  // A cache name below profile data is not a Chromium cache root.
+  [`${stateDir}/browser/openclaw/user-data/Default/Extensions/abc/Cache/file`, false],
+  // Non-cache durable profile data must be preserved.
+  [`${stateDir}/browser/openclaw/user-data/Default/Bookmarks`, false],
+  [`${stateDir}/browser/openclaw/user-data/Default/Cookies`, false],
+  [`${stateDir}/browser/openclaw/user-data/Default/Local Storage/leveldb/000003.log`, false],
+  [`${stateDir}/browser/openclaw/user-data/Default/IndexedDB/example.indexeddb.leveldb/LOG`, false],
+  [`${stateDir}/browser/openclaw/user-data/History`, false],
+  [`${stateDir}/browser/openclaw/user-data/Default/Extensions/abc/manifest.json`, false],
 ])("classifies %s as volatile=%s", (p, expected) => {
   expect(isVolatileBackupPath(p, plan)).toBe(expected);
 });

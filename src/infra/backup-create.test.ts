@@ -54,8 +54,11 @@ function createStateArchive(output: string): Promise<BackupCreateResult> {
 }
 
 function expectArchivePath(entries: string[], suffix: string, present: boolean): void {
+  // tar writes directory entries with a trailing slash, so compare both spellings;
+  // otherwise an assertion on a pruned cache root would pass without the archive
+  // ever being checked for that root.
   expect(
-    entries.some((entry) => entry.endsWith(suffix)),
+    entries.some((entry) => entry.endsWith(suffix) || entry.endsWith(`${suffix}/`)),
     suffix,
   ).toBe(present);
 }
@@ -730,6 +733,309 @@ describe("createBackupArchive", () => {
           expectArchivePath(entries, `/state/${relativePath}`, false);
         }
         expect(result.skippedVolatileCount).toBe(10);
+      },
+    );
+  });
+
+  it("keeps a workspace that lives inside a pruned Chromium cache root", async () => {
+    await withOpenClawTestState(
+      {
+        layout: "split",
+        prefix: "openclaw-backup-workspace-in-cache-",
+        scenario: "minimal",
+      },
+      async (state) => {
+        const outputDir = state.path("backups");
+        await fs.mkdir(outputDir, { recursive: true });
+        // An operator can point agents.defaults.workspace anywhere, including below a
+        // cache root. Pruning the ancestor must not make the workspace unreachable.
+        const workspaceDir = state.statePath("browser/openclaw/user-data/Default/Cache/project");
+        await fs.mkdir(workspaceDir, { recursive: true });
+        await fs.writeFile(path.join(workspaceDir, "notes.txt"), "workspace notes\n");
+        await state.writeConfig({
+          agents: { defaults: { workspace: workspaceDir } },
+        });
+        // Sibling cache entries are still volatile and must stay out of the archive.
+        await state.writeText("browser/openclaw/user-data/Default/Cache/f000.dat", "cache\n");
+
+        const result = await createBackupArchive({
+          output: outputDir,
+          includeWorkspace: true,
+          nowMs: Date.UTC(2026, 4, 9, 8, 0, 0),
+        });
+        const entries = await listArchiveEntries(result.archivePath);
+
+        expectArchivePath(
+          entries,
+          "/state/browser/openclaw/user-data/Default/Cache/project/notes.txt",
+          true,
+        );
+        expectArchivePath(
+          entries,
+          "/state/browser/openclaw/user-data/Default/Cache/f000.dat",
+          false,
+        );
+
+        await expectVerified(result.archivePath);
+        const restored = await backupRestoreCommand(createTestRuntime(), {
+          archive: result.archivePath,
+          target: state.path("restored"),
+        });
+        const notesEntry = expectDefined(
+          entries.find((entry) => entry.endsWith("/Cache/project/notes.txt")),
+          "workspace notes",
+        );
+        expect(await fs.readFile(path.join(restored.targetPath, notesEntry), "utf8")).toBe(
+          "workspace notes\n",
+        );
+      },
+    );
+  });
+
+  it("keeps a user-data root redirected onto a cache path", async () => {
+    await withOpenClawTestState(
+      {
+        layout: "split",
+        prefix: "openclaw-backup-redirected-user-data-",
+        scenario: "minimal",
+      },
+      async (state) => {
+        const outputDir = state.path("backups");
+        const redirectedAbsolute = state.statePath("browser/openclaw/user-data/Default/Cache");
+        await state.writeConfig({
+          agents: { entries: { main: { workspace: state.workspaceDir } } },
+          // `browser.extraArgs` is appended after OpenClaw's own `--user-data-dir`, and
+          // Chromium honors the last switch, so this cache position is the real data root.
+          browser: { extraArgs: [`--user-data-dir=${redirectedAbsolute}`] },
+        });
+        await fs.mkdir(outputDir, { recursive: true });
+        // Nothing in the archive may prune this position once it is the browser's data
+        // root, even though the directory name still looks like a cache.
+        const redirected = "browser/openclaw/user-data/Default/Cache";
+        await state.writeText(`${redirected}/Default/Bookmarks`, "bookmarks\n");
+        await state.writeText(`${redirected}/Default/Preferences`, "preferences\n");
+        // A normal cache sitting beside it is still pruned.
+        await state.writeText(
+          "browser/openclaw/user-data/Default/Code Cache/js/index.bin",
+          "code cache\n",
+        );
+
+        const result = await createBackupArchive({
+          output: outputDir,
+          includeWorkspace: false,
+          nowMs: Date.UTC(2026, 4, 9, 8, 0, 0),
+        });
+        const entries = await listArchiveEntries(result.archivePath);
+
+        expectArchivePath(entries, `/state/${redirected}/Default/Bookmarks`, true);
+        expectArchivePath(entries, `/state/${redirected}/Default/Preferences`, true);
+        expectArchivePath(
+          entries,
+          "/state/browser/openclaw/user-data/Default/Code Cache/js/index.bin",
+          false,
+        );
+
+        await expectVerified(result.archivePath);
+        const restored = await backupRestoreCommand(createTestRuntime(), {
+          archive: result.archivePath,
+          target: state.path("restored"),
+        });
+        const bookmarksEntry = expectDefined(
+          entries.find((entry) => entry.endsWith(`${redirected}/Default/Bookmarks`)),
+          "redirected bookmarks",
+        );
+        expect(await fs.readFile(path.join(restored.targetPath, bookmarksEntry), "utf8")).toBe(
+          "bookmarks\n",
+        );
+      },
+    );
+  });
+
+  it("keeps a user-data root redirected below a cache path", async () => {
+    await withOpenClawTestState(
+      {
+        layout: "split",
+        prefix: "openclaw-backup-nested-redirect-",
+        scenario: "minimal",
+      },
+      async (state) => {
+        const outputDir = state.path("backups");
+        const redirectedAbsolute = state.statePath(
+          "browser/openclaw/user-data/Default/Cache/profile-data",
+        );
+        await state.writeConfig({
+          agents: { entries: { main: { workspace: state.workspaceDir } } },
+          // Deeper than the cache directory itself: the cache position is only an ancestor
+          // of the data root here, and everything below it is the live profile.
+          browser: { extraArgs: [`--user-data-dir=${redirectedAbsolute}`] },
+        });
+        await fs.mkdir(outputDir, { recursive: true });
+        const cacheRoot = "browser/openclaw/user-data/Default/Cache";
+        await state.writeText(`${cacheRoot}/profile-data/Default/Bookmarks`, "bookmarks\n");
+        await state.writeText(`${cacheRoot}/profile-data/Default/Cookies`, "cookies\n");
+
+        const result = await createBackupArchive({
+          output: outputDir,
+          includeWorkspace: false,
+          nowMs: Date.UTC(2026, 4, 9, 8, 0, 0),
+        });
+        const entries = await listArchiveEntries(result.archivePath);
+
+        for (const relativePath of [
+          `${cacheRoot}/profile-data/Default/Bookmarks`,
+          `${cacheRoot}/profile-data/Default/Cookies`,
+        ]) {
+          expectArchivePath(entries, `/state/${relativePath}`, true);
+        }
+
+        await expectVerified(result.archivePath);
+        const restored = await backupRestoreCommand(createTestRuntime(), {
+          archive: result.archivePath,
+          target: state.path("restored"),
+        });
+        const cookiesEntry = expectDefined(
+          entries.find((entry) => entry.endsWith(`${cacheRoot}/profile-data/Default/Cookies`)),
+          "redirected cookies",
+        );
+        expect(await fs.readFile(path.join(restored.targetPath, cookiesEntry), "utf8")).toBe(
+          "cookies\n",
+        );
+      },
+    );
+  });
+
+  it("prunes Chromium disk caches from a managed browser profile while keeping restorable data", async () => {
+    await withOpenClawTestState(
+      {
+        layout: "split",
+        prefix: "openclaw-backup-chromium-cache-",
+        scenario: "minimal",
+      },
+      async (state) => {
+        const outputDir = state.path("backups");
+        await state.writeConfig({
+          agents: { entries: { main: { workspace: state.workspaceDir } } },
+        });
+        await fs.mkdir(outputDir, { recursive: true });
+        const profile = "browser/openclaw/user-data/Default";
+        const cacheRoots = [
+          `${profile}/Cache`,
+          `${profile}/Code Cache`,
+          `${profile}/GPUCache`,
+          `${profile}/DawnWebGPUCache`,
+          `${profile}/DawnGraphiteCache`,
+        ];
+        const pruned = cacheRoots.map((cacheRoot) => `${cacheRoot}/entry`);
+        const retained = [
+          `${profile}/Bookmarks`,
+          `${profile}/Cookies`,
+          `${profile}/Local Storage/leveldb/000003.log`,
+          `${profile}/IndexedDB/example.indexeddb.leveldb/LOG`,
+          // Cache API storage is the only copy of an app's offline response.
+          `${profile}/Service Worker/CacheStorage/index.txt`,
+          `${profile}/Extensions/abc/manifest.json`,
+          // Chromium writes these process-wide under user-data/, so they stay archived.
+          "browser/openclaw/user-data/ShaderCache/cache.dat",
+          "browser/openclaw/user-data/GrShaderCache/log.txt",
+          // `browser.extraArgs` can name a profile after a cache; it is a profile.
+          "browser/openclaw/user-data/Cache/Bookmarks",
+          "browser/openclaw/user-data/GPUCache/Preferences",
+        ];
+        for (const relativePath of [...pruned, ...retained]) {
+          await state.writeText(relativePath, `${path.basename(relativePath)} payload\n`);
+        }
+
+        const result = await createBackupArchive({
+          output: outputDir,
+          includeWorkspace: false,
+          nowMs: Date.UTC(2026, 4, 9, 8, 0, 0),
+        });
+        const entries = await listArchiveEntries(result.archivePath);
+
+        for (const relativePath of pruned) {
+          expectArchivePath(entries, `/state/${relativePath}`, false);
+        }
+        // A matched cache root is skipped before its children are enumerated, so it
+        // leaves no directory entry in the archive either.
+        for (const cacheRoot of cacheRoots) {
+          expectArchivePath(entries, `/state/${cacheRoot}`, false);
+        }
+        for (const relativePath of retained) {
+          expectArchivePath(entries, `/state/${relativePath}`, true);
+        }
+        expect(result.skippedVolatileCount).toBe(cacheRoots.length);
+
+        await expectVerified(result.archivePath);
+        const restored = await backupRestoreCommand(createTestRuntime(), {
+          archive: result.archivePath,
+          target: state.path("restored"),
+        });
+        const cacheApiEntry = expectDefined(
+          entries.find((entry) =>
+            entry.endsWith(`${profile}/Service Worker/CacheStorage/index.txt`),
+          ),
+          "Cache API entry",
+        );
+        expect(await fs.readFile(path.join(restored.targetPath, cacheApiEntry), "utf8")).toBe(
+          "index.txt payload\n",
+        );
+        // A profile named after a cache must come back whole, not just its cache-less
+        // siblings.
+        for (const profileNamedLikeCache of ["Cache/Bookmarks", "GPUCache/Preferences"]) {
+          const entry = expectDefined(
+            entries.find((archiveEntry) =>
+              archiveEntry.endsWith(`browser/openclaw/user-data/${profileNamedLikeCache}`),
+            ),
+            profileNamedLikeCache,
+          );
+          expect(await fs.readFile(path.join(restored.targetPath, entry), "utf8")).toBe(
+            `${path.basename(profileNamedLikeCache)} payload\n`,
+          );
+        }
+      },
+    );
+  });
+
+  it("keeps a workspace whose own name looks transient", async () => {
+    await withOpenClawTestState(
+      {
+        layout: "split",
+        prefix: "openclaw-backup-workspace-transient-name-",
+        scenario: "minimal",
+      },
+      async (state) => {
+        const outputDir = state.path("backups");
+        await fs.mkdir(outputDir, { recursive: true });
+        // `projects.tmp` matches the transient filename rule, but the operator selected
+        // it as the workspace, and a selected root stays reachable.
+        const workspaceDir = state.statePath("projects.tmp");
+        await fs.mkdir(workspaceDir, { recursive: true });
+        await fs.writeFile(path.join(workspaceDir, "notes.txt"), "workspace notes\n");
+        await state.writeConfig({
+          agents: { defaults: { workspace: workspaceDir } },
+        });
+
+        const result = await createBackupArchive({
+          output: outputDir,
+          includeWorkspace: true,
+          nowMs: Date.UTC(2026, 4, 9, 8, 0, 0),
+        });
+        const entries = await listArchiveEntries(result.archivePath);
+
+        expectArchivePath(entries, "/state/projects.tmp/notes.txt", true);
+
+        await expectVerified(result.archivePath);
+        const restored = await backupRestoreCommand(createTestRuntime(), {
+          archive: result.archivePath,
+          target: state.path("restored"),
+        });
+        const notesEntry = expectDefined(
+          entries.find((entry) => entry.endsWith("/projects.tmp/notes.txt")),
+          "workspace notes",
+        );
+        expect(await fs.readFile(path.join(restored.targetPath, notesEntry), "utf8")).toBe(
+          "workspace notes\n",
+        );
       },
     );
   });

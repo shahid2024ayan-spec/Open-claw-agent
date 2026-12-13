@@ -895,17 +895,18 @@ history remain included in the backup.
 
 During archive creation, OpenClaw excludes known live-mutation paths before `tar` reads them. This avoids races between a file's recorded size and concurrent writes. The filter applies these state-relative rules under each backed-up state directory:
 
-| State-relative scope                          | Skipped entries                                       |
-| --------------------------------------------- | ----------------------------------------------------- |
-| `sessions/**`                                 | `.jsonl`, `.log`                                      |
-| `agents/<agentId>/sessions/**`                | `.jsonl`, `.log`                                      |
-| `cron/runs/**`                                | `.jsonl`, `.log`                                      |
-| `logs/**`                                     | `.jsonl`, `.log`                                      |
-| `delivery-queue/**`                           | `.json`, `.delivered`, `.tmp`                         |
-| `session-delivery-queue/**`                   | `.json`, `.delivered`, `.tmp`                         |
-| `browser/<profile>/user-data/`                | `SingletonCookie`, `SingletonLock`, `SingletonSocket` |
-| `sandbox/skills-workspaces/**`                | All entries                                           |
-| Any archived root, including agent workspaces | `.sock`, `.pid`, `.tmp`, and `.tmp.*`                 |
+| State-relative scope                               | Skipped entries                                       |
+| -------------------------------------------------- | ----------------------------------------------------- |
+| `sessions/**`                                      | `.jsonl`, `.log`                                      |
+| `agents/<agentId>/sessions/**`                     | `.jsonl`, `.log`                                      |
+| `cron/runs/**`                                     | `.jsonl`, `.log`                                      |
+| `logs/**`                                          | `.jsonl`, `.log`                                      |
+| `delivery-queue/**`                                | `.json`, `.delivered`, `.tmp`                         |
+| `session-delivery-queue/**`                        | `.json`, `.delivered`, `.tmp`                         |
+| `browser/<profile>/user-data/`                     | `SingletonCookie`, `SingletonLock`, `SingletonSocket` |
+| `browser/<profile>/user-data/<profileDir>/<cache>` | Chromium disk caches (see below)                      |
+| `sandbox/skills-workspaces/**`                     | All entries                                           |
+| Any archived root, including agent workspaces      | `.sock`, `.pid`, `.tmp`, and `.tmp.*`                 |
 
 Explicitly selected asset roots stay included even when their names match a transient filename rule. The active config file remains included even when its name or location matches a rule above. This exception keeps only the selected config file; neighboring files under excluded directories stay out of the archive.
 
@@ -913,7 +914,13 @@ Transient filename rules apply across all selected roots, including every agent 
 
 If an entry disappears during traversal or before it can be opened, the archive continues with the surviving entries. Each omitted path appears in the result's `skipped` list with reason `vanished`, and in the result's `warnings` and text summary. Required source roots and staged captures must still exist; permission and I/O errors still fail the archive. Changes that could redirect a read outside the selected roots also fail. Files are opened before their archive headers are written, so a vanished file cannot leave a partial entry.
 
-Chromium singleton entries coordinate one running browser on one host and are recreated when that profile starts; the rest of the profile's `user-data/` remains in the archive. Sandbox skills workspaces are generated copies of current skill sources and are materialized again when OpenClaw prepares the next sandbox context after restore; adjacent sandbox registry and other durable state remain included.
+Chromium singleton entries coordinate one running browser on one host and are recreated when that profile starts; the rest of the profile's `user-data/` remains in the archive.
+
+Within a managed profile directory, Chromium rebuilds five disk caches on the next launch: `Cache`, `Code Cache`, `GPUCache`, `DawnWebGPUCache`, and `DawnGraphiteCache`. Those names are skipped only at `<user-data>/<profileDir>/<cache>`, where OpenClaw's own `--user-data-dir` makes the profile directory Chromium's, so the name is unambiguous; the cache directory itself and everything beneath it stay out of both SQLite discovery and the archive. The same names directly under `user-data/` stay archived, because `browser.extraArgs` is forwarded and Chromium accepts any `--profile-directory` value, so such a directory can be an operator's profile. `ShaderCache` and `GrShaderCache` are not matched at all: Chromium creates those process-wide directly under `user-data/`, which is that same ambiguous position, so they stay in the archive. A directory that merely shares a cache name deeper inside the profile (`<profileDir>/Extensions/<id>/Cache`) is still archived.
+
+A matched cache path is only skipped while it really is a cache. `browser.extraArgs` is appended after OpenClaw's own `--user-data-dir`, and Chromium honors the last switch, so an operator can point the browser's data root at a path that occupies a cache position — either that directory itself or a directory below it. Whenever the forwarded switch resolves to the matched directory or a descendant of it, the position holds live profile data and stays archived. A switch whose value cannot be resolved to an absolute path is not treated as evidence that the directory is disposable, so that position also stays archived. Only a profile that still writes somewhere else leaves the position a regenerable cache, and only then is it skipped.
+
+Bookmarks, cookies, history, local storage, IndexedDB, extension data, and `Service Worker/CacheStorage` remain included, because the Cache API is the only copy of an application's offline response and Chromium cannot recreate it. A selected asset root that lives inside a pruned cache directory — for example an `agents.defaults.workspace` pointing below `Cache` — keeps its own subtree in the archive: the directories leading to it stay traversable so the workspace and its files survive, while the surrounding cache entries are still skipped. Sandbox skills workspaces are generated copies of current skill sources and are materialized again when OpenClaw prepares the next sandbox context after restore; adjacent sandbox registry and other durable state remain included.
 
 On Windows, SQLite discovery retries `EBUSY` or `EPERM` reads twice with short
 backoff and logs a warning when the retry succeeds. If a retained file still
