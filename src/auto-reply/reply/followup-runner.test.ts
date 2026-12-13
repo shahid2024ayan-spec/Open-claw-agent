@@ -19,6 +19,7 @@ import type { FollowupExecutionResult } from "./followup-turn-execution.js";
 import type { FollowupRun } from "./queue.js";
 import { createQueueTestRun } from "./queue.test-helpers.js";
 import type { QueuedFollowupReplyBatch } from "./queue/types.js";
+import { readQueuedReplyCompletionIdentity } from "./queued-reply-completion.js";
 import type {
   AdmittedFollowupTurn,
   FollowupRunnerParams,
@@ -187,6 +188,42 @@ beforeEach(() => {
 });
 
 describe("createFollowupRunner", () => {
+  it.each(["assistantTranscriptIdempotencyKey", "assistantTranscriptMessageId"] as const)(
+    "keeps committed %s internal without widening the queued callback",
+    async (field) => {
+      const deliver = attachSource(turn);
+      const execution = createExecution();
+      if (execution.execution.outcome.kind !== "settled") {
+        throw new Error("Expected settled fixture");
+      }
+      execution.execution.outcome.result.meta.agentMeta = {
+        sessionId: "session",
+        provider: "anthropic",
+        model: "claude",
+        terminalReceipt: {
+          runId: "run-1",
+          sessionId: "session",
+          turnId: "turn",
+          requested: { provider: "anthropic", model: "claude" },
+          effective: { provider: "anthropic", model: "claude", responseModel: "claude" },
+          successfulToolNames: [],
+          rerouted: false,
+          terminalDisposition: "visible",
+          [field]: "saved-final",
+        },
+      };
+      state.execute.mockResolvedValue(execution);
+      await createRunner()(turn.queued);
+      expect(deliver).toHaveBeenCalledOnce();
+      const completion = deliver.mock.calls[0][0].completion;
+      expect(Object.keys(completion)).toEqual(["kind", "allowCanvasOnly"]);
+      expect(JSON.stringify(completion)).toBe('{"kind":"completed","allowCanvasOnly":true}');
+      expect(readQueuedReplyCompletionIdentity(completion)).toBe(
+        `${field === "assistantTranscriptIdempotencyKey" ? "key" : "id"}:saved-final`,
+      );
+    },
+  );
+
   it.each(["required", "optional"] as const)(
     "settles queued empty output according to %s",
     async (expectation) => {

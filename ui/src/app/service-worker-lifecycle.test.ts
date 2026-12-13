@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -368,6 +369,7 @@ type NotificationClickScenario = {
 };
 
 type ServiceWorkerPushPayload = {
+  completion?: { v: number; key: string };
   title: string;
   body: string;
   renotify?: boolean;
@@ -407,6 +409,7 @@ function createNotificationServiceWorker(
     const focus = vi.fn(async () => undefined);
     return {
       url,
+      postMessage: vi.fn(),
       focus,
       navigate: vi.fn(async (_url: string) => {
         if (options.rejectNavigation) {
@@ -515,4 +518,21 @@ describe("notification avatars", () => {
     expect(notification.options.icon).toBe(accepted ? icon : "./apple-touch-icon.png");
     expect(notification.options.badge).toBe("./favicon-32.png");
   });
+});
+
+it("retains completion identity without waking pages after delivery", async () => {
+  const worker = createNotificationServiceWorker("https://control.example/", [
+    "https://control.example/chat/a",
+  ]);
+  const completion = { v: 1, key: "a".repeat(64) };
+  const shown = await worker.dispatchPush({
+    title: "Done",
+    body: "",
+    tag: "openclaw-agent-finished-run-a",
+    completion,
+  });
+  expect(shown.options.data).toMatchObject({ completion });
+  expect(
+    expectDefined(worker.windowClients[0], "notification test client").postMessage,
+  ).not.toHaveBeenCalled();
 });

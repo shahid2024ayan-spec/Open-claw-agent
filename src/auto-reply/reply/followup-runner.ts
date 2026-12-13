@@ -52,6 +52,7 @@ import {
   type InternalFollowupRun,
   type QueuedFollowupReplyBatch,
 } from "./queue/types.js";
+import { bindQueuedReplyCompletionIdentity } from "./queued-reply-completion.js";
 import { prepareReplyAgentTurn } from "./reply-agent-turn-preparation.js";
 import { bindReplyOperationTyping } from "./reply-run-typing.js";
 import { runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission-lifecycle.js";
@@ -111,7 +112,10 @@ function resolveFollowupCompletion(
       ...(classification === "timeout" ? { errorKind: "timeout" } : {}),
     };
   }
-  return { kind: "completed", ...stopReason };
+  return bindQueuedReplyCompletionIdentity(
+    { kind: "completed", ...stopReason },
+    meta?.agentMeta?.terminalReceipt,
+  );
 }
 
 /** The dispatch that queued an input sealed its typing on return; the input owns fresh typing. */
