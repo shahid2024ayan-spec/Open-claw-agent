@@ -142,22 +142,19 @@ export function hasSessionControllerQueuedWork(
   return hasQueuedInput(scope, identities, agentId, () => true);
 }
 
-/**
- * Queued work that becomes a reply turn: a bound reply source or a reserved one still preparing.
- * A native task with no reply source (for example post-turn session maintenance) is not a turn.
- */
+/** A reply source or reply claim takes precedence over its original reservation. */
 export function hasSessionControllerQueuedTurn(
   scope: string,
   identities: Iterable<string | undefined>,
   agentId?: string,
   isTurn?: (input: SessionControllerInput) => boolean,
 ): boolean {
-  return hasQueuedInput(
-    scope,
-    identities,
-    agentId,
-    (input) => input.source !== undefined || input.task === undefined || isTurn?.(input) === true,
-  );
+  return hasQueuedInput(scope, identities, agentId, (input) => {
+    if (input.source || isTurn?.(input)) {
+      return true;
+    }
+    return input.taskTurnKind ? input.taskTurnKind !== "direct" : !input.resolvingControl;
+  });
 }
 export function isCompetingSessionControllerWorkActive(
   scope: string,
