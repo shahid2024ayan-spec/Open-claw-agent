@@ -361,6 +361,9 @@ extension ChatTranscriptRow {
             case let .message(message): [message]
             case let .completedWork(work): work.messages
             case .systemNotice, .historyDivider: []
+            #if os(iOS)
+            case .runFailure: []
+            #endif
             }
             for message in messages where !message.isForwardedTurnBoundary {
                 guard let runID = message.workRunID else { continue }
@@ -572,6 +575,9 @@ extension ChatTranscriptRow {
             case let .message(message): [message]
             case let .completedWork(work): work.messages
             case .systemNotice, .historyDivider: []
+            #if os(iOS)
+            case .runFailure: []
+            #endif
             }
             for message in messages where message.role.lowercased() == "assistant" &&
                 message.provider?.lowercased() != "openclaw" && message.streamSegmentID == nil &&
