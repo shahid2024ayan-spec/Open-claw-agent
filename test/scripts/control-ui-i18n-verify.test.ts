@@ -208,11 +208,11 @@ describe("syncControlUiCatalogFallbackBaseline", () => {
   it("lets scoped sync bootstrap around absent memory but keeps it fatal otherwise", async () => {
     fixture.files.delete(memoryPath("fr"));
     await expect(syncControlUiCatalogFallbackBaseline(writeOptions)).rejects.toThrow(
-      "ui/src/i18n/.i18n/fr.tm.jsonl does not contain fr translations",
+      "ui/src/i18n/.i18n/translations.tm.jsonl does not contain fr translations",
     );
     await expect(
       syncControlUiCatalogFallbackBaseline({ checkOnly: true, write: false }),
-    ).rejects.toThrow("ui/src/i18n/.i18n/fr.tm.jsonl does not contain fr translations");
+    ).rejects.toThrow("ui/src/i18n/.i18n/translations.tm.jsonl does not contain fr translations");
     expect(fixture.writes).toEqual([]);
 
     await syncControlUiCatalogFallbackBaseline({ ...writeOptions, allowCatalogDrift: true });
