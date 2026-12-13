@@ -14,11 +14,11 @@ export type NodeApnsRegistrationAuthority = {
 };
 
 export async function registerNodeApnsEvent(
-  ctx: Pick<NodeEventContext, "logGateway">,
+  ctx: Pick<NodeEventContext, "logGateway" | "agentFinishedPushVersions">,
   nodeId: string,
   obj: Record<string, unknown>,
   authority: NodeApnsRegistrationAuthority | undefined,
-): Promise<"pairing-changed" | undefined> {
+): Promise<"pairing-changed" | "registration_failed" | "registered"> {
   const transport = normalizeLowercaseStringOrEmpty(obj.transport) || "direct";
   const topic = typeof obj.topic === "string" ? obj.topic : "";
   const environment = obj.environment;
@@ -37,11 +37,14 @@ export async function registerNodeApnsEvent(
         ctx.logGateway.warn(
           `push relay register rejected node=${nodeId}: gateway identity mismatch`,
         );
-        return undefined;
+        return "registration_failed";
       }
     }
     authority?.assertApnsRegistrationCurrent?.();
-    await registerApnsRegistration({
+    if (obj.agentFinished === false) {
+      ctx.agentFinishedPushVersions?.delete(nodeId);
+    }
+    const registration = await registerApnsRegistration({
       nodeId,
       ...(transport === "relay"
         ? {
@@ -61,6 +64,11 @@ export async function registerNodeApnsEvent(
         ? { assertCurrent: authority.assertApnsRegistrationCurrent }
         : {}),
     });
+    if (obj.agentFinished === true) {
+      ctx.agentFinishedPushVersions?.set(nodeId, registration.updatedAtMs);
+    } else {
+      ctx.agentFinishedPushVersions?.delete(nodeId);
+    }
   } catch (err) {
     if (err instanceof ApnsRegistrationPairingChangedError) {
       ctx.logGateway.warn(
@@ -69,6 +77,7 @@ export async function registerNodeApnsEvent(
       return "pairing-changed";
     }
     ctx.logGateway.warn(`push apns register failed node=${nodeId}: ${formatForLog(err)}`);
+    return "registration_failed";
   }
-  return undefined;
+  return "registered";
 }

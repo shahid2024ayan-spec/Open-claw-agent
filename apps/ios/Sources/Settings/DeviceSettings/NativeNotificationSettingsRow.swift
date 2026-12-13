@@ -7,6 +7,7 @@ struct NativeNotificationSettingsRow: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(NotificationServingPreference.storageKey)
     private var servingEnabled = NotificationServingPreference.defaultEnabled
+    @AppStorage(AgentFinishedNotification.storageKey) private var agentFinished = false
     @State private var authorization: UNAuthorizationStatus?
     @State private var isVisible = false
     @State private var actionTask: Task<Void, Never>?
@@ -129,6 +130,42 @@ struct NativeNotificationSettingsRow: View {
                 Task { await self.refreshAuthorization() }
             }
         }
+
+        if self.appModel.connection.operator.connectedInfo?.supportsAgentFinished == false {
+            self.completionLabel(unsupported: true)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("NativeSettings.AgentFinished.Unsupported")
+        } else {
+            Toggle(isOn: self.$agentFinished) {
+                self.completionLabel(unsupported: false)
+            }
+            .tint(OpenClawBrand.switchOn)
+            .disabled(!self.agentFinished && !self.canEnableCompletion)
+            .accessibilityIdentifier("NativeSettings.AgentFinished")
+            .onChange(of: self.agentFinished) { _, _ in
+                Task { await self.appModel.retryNotificationRegistration(shouldContinue: { true }) }
+            }
+        }
+    }
+
+    private func completionLabel(unsupported: Bool) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Agent finished").font(SettingsType.label)
+                if unsupported {
+                    Text("Update your Gateway to get these alerts.")
+                        .font(SettingsType.description)
+                        .foregroundStyle(SettingsInk.secondary)
+                }
+            }
+        } icon: {
+            NativeSettingsRowIcon(systemName: "checkmark.bubble")
+        }
+    }
+
+    private var canEnableCompletion: Bool {
+        guard let authorization, self.enrollmentEnabled else { return false }
+        return SettingsNotificationStatus(authorization).allowsNotifications
     }
 
     private func refreshAuthorization() async {
