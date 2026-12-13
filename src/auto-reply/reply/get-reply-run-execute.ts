@@ -41,6 +41,7 @@ import {
   resolvePersistedUserTurnText,
 } from "../../sessions/user-turn-transcript.js";
 import { buildChannelUserTurnSender } from "../../sessions/user-turn-transcript.metadata.js";
+import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
 import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { getCommandSenderAuthority } from "../command-sender-authority.js";
@@ -394,6 +395,32 @@ export async function executePreparedReplyRun(
           }),
           errorContext: "reply user turn transcript",
           beforeMessageWrite: runAgentHarnessBeforeMessageWriteHook,
+          onApprovedMessagePersisted:
+            opts?.onApprovedChannelInput && !isRoomEvent && sessionKey
+              ? (message) => {
+                  if (
+                    message["__openclaw"]?.beforeAgentRunBlocked !== undefined ||
+                    message.display === false ||
+                    message.excludeFromContext === true ||
+                    (message.provenance && message.provenance.kind !== "external_user")
+                  ) {
+                    return;
+                  }
+                  const approvedText = extractTextFromChatContent(message.content, {
+                    joinWith: "\n",
+                    normalizeText: (value) => value,
+                  });
+                  const text = approvedText?.trim();
+                  if (text) {
+                    opts.onApprovedChannelInput?.({
+                      sessionKey,
+                      sessionId: preparedSessionState.sessionId,
+                      text,
+                      sourceTextUnchanged: approvedText === userTurnTranscriptText,
+                    });
+                  }
+                }
+              : undefined,
           onMessagePersisted: isRoomEvent
             ? async () =>
                 await updateRoomEventAmbientTranscriptWatermark({

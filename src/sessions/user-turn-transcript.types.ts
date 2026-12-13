@@ -75,6 +75,11 @@ export type UserTurnTranscriptAnnotation = Readonly<{
   mirrorSourceFingerprint: string;
 }>;
 
+export type UserTurnCollectedInputCommit = UserTurnOriginalInputCommit &
+  Readonly<{
+    collection: { sourceIndex: number; sourceCount: number; sourceContentsUnchanged: boolean };
+  }>;
+
 export type UserTurnTranscriptPersistResult = {
   /** True only when this call inserted the transcript message. */
   appended?: boolean;
@@ -120,6 +125,8 @@ export type CreateUserTurnTranscriptRecorderParams = {
   pendingInputReplaySourceSessionKeys?: readonly string[];
   /** Exact admitted source recorders consumed by this collected transcript message. */
   pendingInputSources?: readonly UserTurnTranscriptRecorder[];
+  /** Original source bytes remain represented in this collected input. */
+  pendingInputSourcesAreLossless?: true;
   input?: UserTurnInput;
   message?: PersistedUserTurnMessage;
   resolveInput?: UserTurnInputResolver;
@@ -133,6 +140,9 @@ export type CreateUserTurnTranscriptRecorderParams = {
   onMessagePersisted?: (message: PersistedUserTurnMessage) => void | Promise<void>;
   /** First foreground submission, after the input and runtime-context persistence settle. */
   onInputSubmitted?: () => void | Promise<void>;
+  onApprovedMessagePersisted?: (message: PersistedUserTurnMessage) => void | Promise<void>;
+  /** The collected aggregate was committed with this source as a member. */
+  onCollectedInputCommitted?: (commit: UserTurnCollectedInputCommit) => void;
   /** Fresh original input only, after durable append and before transcript publication. */
   onOriginalInputCommitted?: (commit: UserTurnOriginalInputCommit) => void;
   expectedSessionState?: SessionTranscriptTurnExpectedState;
