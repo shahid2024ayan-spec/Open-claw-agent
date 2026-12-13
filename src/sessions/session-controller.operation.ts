@@ -52,6 +52,7 @@ import {
   clearReplyRunState,
   evictReplyOperationByOperation,
   getAttachedBackend,
+  hasReplyOperationExecutionStarted,
   isReplyOperationAbortable,
   addSessionControllerEntryAlias,
   operationsByUpstreamAbortSignal,
@@ -65,7 +66,10 @@ import {
 import { backendReadyByOperation } from "./session-controller.storage.js";
 import { createTerminalProducerFenceRegistry } from "./session-controller.terminal-producer-fences.js";
 import { createReplyOperationToolAuthority } from "./session-controller.tool-authority.js";
-import { logReplyWatchdog } from "./session-controller.watchdog-step.js";
+import {
+  logReplyWatchdog,
+  type ReplyWatchdogCleanupFacts,
+} from "./session-controller.watchdog-step.js";
 import {
   createSessionControllerWatchdog,
   type SessionWatchdogWait,
@@ -118,6 +122,9 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
   let cleanupPreservesOutcome = false;
   const executionCleanups = new Set<() => Promise<void>>();
   const terminalProducerFences = createTerminalProducerFenceRegistry(() => ownerSettled);
+  let lastCleanup: Pick<ReplyWatchdogCleanupFacts, "cleanup" | "cleanupFailures"> = {
+    cleanupFailures: 0,
+  };
   let phaseWait: SessionWatchdogWait | undefined;
   const finishOwner = () => {
     if (ownerSettled) {
@@ -268,6 +275,23 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     settleOwner,
   });
 
+  const expireOwnerObserved = async (
+    effect: Parameters<typeof expireOwner>[0],
+    cleanup: boolean,
+  ) => {
+    const facts: typeof lastCleanup = { cleanup: "pending", cleanupFailures: 0 };
+    lastCleanup = facts;
+    try {
+      const result = await expireOwner(effect, cleanup);
+      facts.cleanup = "returned";
+      return result;
+    } catch (error) {
+      facts.cleanup = "threw";
+      facts.cleanupFailures = error instanceof AggregateError ? error.errors.length : 1;
+      throw error;
+    }
+  };
+
   const complete = (
     barrier?: PromiseLike<unknown>,
     timeoutMs?: number | ReplyFollowupAdmissionBarrierTimeoutPolicy,
@@ -303,9 +327,15 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     readPhase: () =>
       ownerSettled ? "settled" : ended() ? "terminal" : state.abortFrozen ? "finishing" : "active",
     readBackend: () => getAttachedBackend(operation),
-    requestStop: (effect) => expireOwner(effect, false),
-    expireCleanup: (effect) => expireOwner(effect, true),
-    onRecovery: (decision) => logReplyWatchdog(operation, decision),
+    requestStop: (effect) => expireOwnerObserved(effect, false),
+    expireCleanup: (effect) => expireOwnerObserved(effect, true),
+    onRecovery: (decision) =>
+      logReplyWatchdog(operation, decision, {
+        operationPhase: state.phase,
+        executionStarted: hasReplyOperationExecutionStarted(operation),
+        producerFences: terminalProducerFences.size,
+        ...lastCleanup,
+      }),
   });
 
   const abortOperation = (

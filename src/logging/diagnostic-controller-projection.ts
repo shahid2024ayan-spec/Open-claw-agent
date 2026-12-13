@@ -1,5 +1,11 @@
+import type {
+  ReplyOperation,
+  SessionControllerEntry,
+  SessionControllerInput,
+} from "../sessions/session-controller.contracts.js";
 import {
   findSessionControllerEntries,
+  getSessionControllerEntryForOperation,
   resolveReplyRunForCurrentSessionId,
 } from "../sessions/session-controller.state.js";
 import type { SessionWatchdogSnapshot } from "../sessions/session-controller.watchdog-state.js";
@@ -26,6 +32,55 @@ export function captureDiagnosticSessionOperation(params: {
     : keyed?.length === 1
       ? keyed[0]
       : undefined;
+}
+
+/** The warned session's own controller: its operation's owner, else the key's only owner.
+ * Physical stores can share a key, so an ambiguous key names no controller. */
+export function resolveDiagnosticControllerEntry(
+  operation: ReplyOperation | undefined,
+  sessionKey: string | undefined,
+): SessionControllerEntry | undefined {
+  if (operation) {
+    return getSessionControllerEntryForOperation(operation);
+  }
+  const entries = sessionKey ? findSessionControllerEntries(sessionKey) : [];
+  return entries.length === 1 ? entries[0] : undefined;
+}
+
+/** Names how long the controller's oldest unselected input has waited and the selector's last refusal. */
+export function describeMailboxWait(
+  entry: SessionControllerEntry | undefined,
+  minWaitMs: number,
+  now: number,
+): string | undefined {
+  let oldest: { input: SessionControllerInput; enqueuedAt: number } | undefined;
+  for (const input of entry?.mailbox?.entries ?? []) {
+    const enqueuedAt = input.source?.enqueuedAt;
+    if (
+      input.phase === "waiting" &&
+      !input.claim &&
+      enqueuedAt !== undefined &&
+      (!oldest || enqueuedAt < oldest.enqueuedAt)
+    ) {
+      oldest = { input, enqueuedAt };
+    }
+  }
+  const waitMs = oldest ? now - oldest.enqueuedAt : 0;
+  if (!entry || !oldest || waitMs < minWaitMs) {
+    return undefined;
+  }
+  const { input } = oldest;
+  const seconds = (ms: number) => `${Math.round(Math.max(0, ms) / 1000)}s`;
+  return [
+    `mailboxWait=${seconds(waitMs)}`,
+    `mailboxBlocker=${input.mailbox.selectionRefusal ?? "none"}`,
+    ...(entry.active
+      ? [
+          `activeOperationPhase=${entry.active.phase}`,
+          `activeOperationAge=${seconds(now - entry.active.startedAtMs)}`,
+        ]
+      : []),
+  ].join(" ");
 }
 
 /** Diagnostic events may be disabled, delayed or dropped; progress comes from the owner. */

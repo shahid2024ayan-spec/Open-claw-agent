@@ -12,7 +12,11 @@ import {
 import type { GatewayScheduler, GatewayScheduledJob } from "../infra/gateway-scheduler.js";
 import { emitChildProcessSpawnSample } from "../process/spawn-diagnostics.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
-import { captureDiagnosticSessionOperation } from "./diagnostic-controller-projection.js";
+import {
+  captureDiagnosticSessionOperation,
+  describeMailboxWait,
+  resolveDiagnosticControllerEntry,
+} from "./diagnostic-controller-projection.js";
 import { reconcileDiagnosticGcObserver, stopDiagnosticGcObserver } from "./diagnostic-gc.js";
 import {
   DEFAULT_LIVENESS_EVENT_LOOP_DELAY_WARN_MS,
@@ -708,6 +712,12 @@ export function startGatewayDiagnosticHeartbeat(
             classification.eventType !== "session.stalled" &&
             !isIncognitoDiagnosticSession(state)
           ) {
+            // Read with this observation; log context enrichment may finish later.
+            const mailboxWait = describeMailboxWait(
+              resolveDiagnosticControllerEntry(operation, observation.sessionKey),
+              stuckSessionWarnMs,
+              now,
+            );
             void logWithSessionDiagnosticContext({
               level:
                 classification.eventType === "session.long_running" && queueDepth <= 0
@@ -715,7 +725,11 @@ export function startGatewayDiagnosticHeartbeat(
                   : "warn",
               sessionKey: observation.sessionKey,
               format: (sessionFields) => {
-                const detailFields = [formatSessionActivityLogFields(activity), sessionFields]
+                const detailFields = [
+                  formatSessionActivityLogFields(activity),
+                  mailboxWait,
+                  sessionFields,
+                ]
                   .filter(Boolean)
                   .join(" ");
                 return `${label}: sessionId=${observation.sessionId ?? "unknown"} sessionKey=${
