@@ -304,6 +304,30 @@ describe("Control UI performance budgets", () => {
     expect(renamed.startup.js.rawBytes).toBe(base.startup.js.rawBytes);
     expect(renamed.startup.js.servedGzipBytes).not.toBe(base.startup.js.gzipBytes);
     expect(formatReport(renamed)).toContain(`served ${renamed.startup.js.servedGzipBytes} B gzip`);
+    const digest = createHash("sha256").update("changed").digest("hex");
+    const plugin = (prefix: string, revision: string, extra = "") => {
+      const root = `${prefix}plugins/example/${revision}`;
+      return buildFixture(
+        "AbC_d-12",
+        `const p={pluginId:"example",revision:"${revision}",bundledDistribution:{packageName:"demo",packageVersion:"1"},entry:"${root}/index.mjs",styles:["${root}/style.css"],imports:[]};${extra}`,
+      ).startup.js;
+    };
+    for (const prefix of ["", "/assets/", "/openclaw/assets/"]) {
+      const original = plugin(prefix, "a".repeat(64));
+      const revised = plugin(prefix, digest);
+      expect(revised.gzipBytes).toBe(original.gzipBytes);
+      expect(revised.brotliBytes).toBe(original.brotliBytes);
+      expect(revised.servedGzipBytes).not.toBe(original.servedGzipBytes);
+    }
+    for (const extra of [
+      `const text="${digest}";`,
+      `const text="plugins/manual/${digest}/data.json";`,
+      `const text="plugins/example/${digest}/index.mjs";`,
+      `const doc={pluginId:"manual",entry:"x",help:"plugins/manual/${digest}/help.js",styles:[],settingsViews:[]};`,
+    ]) {
+      const ordinary = (value: string) => plugin("", digest, value).gzipBytes;
+      expect(ordinary(extra)).toBeGreaterThan(ordinary(extra.replace(digest, "0".repeat(64))));
+    }
     const identity = buildFixture("87654321", "", false);
     expect(identity.startup.js.gzipBytes).toBe(base.startup.js.gzipBytes);
     expect(identity.startup.js.brotliBytes).toBe(base.startup.js.brotliBytes);
