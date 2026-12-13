@@ -282,6 +282,7 @@ describe("followup retained session authorization", () => {
       bound: false,
       dashboard: false,
       inactiveBinding: false,
+      independentBinding: false,
       hidden: true,
     },
     {
@@ -290,6 +291,7 @@ describe("followup retained session authorization", () => {
       bound: false,
       dashboard: false,
       inactiveBinding: false,
+      independentBinding: false,
       hidden: true,
     },
     {
@@ -298,6 +300,7 @@ describe("followup retained session authorization", () => {
       bound: true,
       dashboard: false,
       inactiveBinding: false,
+      independentBinding: false,
       hidden: false,
     },
     {
@@ -306,6 +309,7 @@ describe("followup retained session authorization", () => {
       bound: false,
       dashboard: true,
       inactiveBinding: false,
+      independentBinding: false,
       hidden: false,
     },
     {
@@ -314,15 +318,43 @@ describe("followup retained session authorization", () => {
       bound: false,
       dashboard: false,
       inactiveBinding: true,
+      independentBinding: false,
+      hidden: true,
+    },
+    {
+      name: "retained run-mode child with an independently installed binding",
+      prior: "run",
+      bound: true,
+      dashboard: false,
+      inactiveBinding: false,
+      independentBinding: true,
+      hidden: false,
+    },
+    {
+      name: "one-shot thread child with only run-mode rows",
+      prior: "run",
+      bound: true,
+      dashboard: false,
+      inactiveBinding: false,
+      independentBinding: false,
       hidden: true,
     },
   ] as const)(
     "registers a session-mode follow-up receipt with hidden=$hidden for a $name",
-    async ({ prior, bound, dashboard, hidden, inactiveBinding }) => {
+    async ({ prior, bound, dashboard, hidden, inactiveBinding, independentBinding }) => {
       await resetSubagentRegistryForTests({ persist: false });
       const childKey = dashboard ? "agent:main:dashboard:child" : input.targetSessionKey;
       mocks.bindings.mockResolvedValue(
-        bound || inactiveBinding ? [{ status: inactiveBinding ? "ended" : "active" }] : [],
+        bound || inactiveBinding
+          ? [
+              inactiveBinding
+                ? { status: "ended" }
+                : {
+                    status: "active",
+                    metadata: { boundBy: independentBinding ? "user-1" : "system" },
+                  },
+            ]
+          : [],
       );
       mocks.visibleSpawned.mockReturnValue(dashboard);
       if (dashboard) {

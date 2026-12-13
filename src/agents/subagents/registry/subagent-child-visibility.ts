@@ -13,11 +13,13 @@ export async function isSubagentChildVisible(
   } catch {
     return undefined;
   }
-  if (bindings.some((binding) => binding.status === "active")) {
+  const activeBindings = bindings.filter((binding) => binding.status === "active");
+  if (activeBindings.length > 0) {
     const runs = [...getSubagentRunsForChildSession(childSessionKey, childAgentId)];
     if (
       runs.length > 0 &&
-      runs.every((run) => run.spawnMode !== "session" || run.hiddenFollowup === true)
+      runs.every((run) => run.spawnMode !== "session" || run.hiddenFollowup === true) &&
+      activeBindings.every((binding) => binding.metadata?.boundBy === "system")
     ) {
       return false;
     }
