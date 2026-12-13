@@ -1,5 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { isHeartbeatOkResponse } from "../../auto-reply/heartbeat-filter.js";
+import { projectAssistantDisplayContent } from "../../shared/assistant-display-content.js";
+import { isSilentAssistantTranscriptMessage } from "../../shared/chat-message-content.js";
 import type {
   SessionLifecycleRevisionExpectation,
   SessionTranscriptTurnExpectedState,
@@ -88,11 +91,32 @@ export function buildExpectedTranscriptTurnSessionPatch(params: {
     }
   }
   const hasAppendedMessage = params.appendedMessages.some((message) => message.appended);
+  const hasVisibleAppendedMessage = params.appendedMessages.some((append) => {
+    const message = asOptionalRecord(append.message);
+    if (!append.appended || message?.display === false) {
+      return false;
+    }
+    if (!message) {
+      return true;
+    }
+    // Model history and chat display can disagree: a queued media supplement keeps an
+    // empty model content array while its attachments stay visible in chat. Count the
+    // row when either representation is visible; require both to hide it.
+    return [message, projectAssistantDisplayContent(message)].some(
+      (candidate) =>
+        !isSilentAssistantTranscriptMessage(candidate) &&
+        // Heartbeat acknowledgements are hidden from history projection; they must not
+        // make an already-read session point at a message the transcript cannot show.
+        !isHeartbeatOkResponse(candidate as { role: string; content?: unknown }),
+    );
+  });
   const acceptedMessage =
     hasAppendedMessage ||
     (params.expectedSessionState !== undefined &&
       params.appendedMessages.some((message) => !message.appended));
   const touchUpdatedAt = params.touchSessionEntry === true && hasAppendedMessage ? Date.now() : 0;
+  const touchActivityAt =
+    params.touchSessionEntry === true && hasVisibleAppendedMessage ? touchUpdatedAt : 0;
   return {
     ...(acceptedMessage ? params.sessionLifecyclePatch : undefined),
     ...(lastSubmittedModel &&
@@ -108,6 +132,13 @@ export function buildExpectedTranscriptTurnSessionPatch(params: {
             touchUpdatedAt,
           ),
         }
+      : {}),
+    // A visible fresh append is conversation activity, so its unread stamp must
+    // commit with the transcript instead of a second write that could fail after
+    // the transcript landed. Hidden bookkeeping (private completions, delivery
+    // mirrors) keeps the previous activity timestamp: it has no visible message.
+    ...(touchActivityAt > 0
+      ? { lastActivityAt: Math.max(params.currentEntry.lastActivityAt ?? 0, touchActivityAt) }
       : {}),
   };
 }
