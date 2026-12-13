@@ -61,7 +61,29 @@ Agents with message-tool access can send across conversations and channel provid
 
 To apply this policy to one agent, put the same `message` block under `agents.entries.<agentId>.tools`. Per-agent values override the matching global settings; omitted fields inherit them.
 
-These controls guard message mutations such as sends, replies, edits, deletes, and thread creation. On Discord, delivery is checked against the channel or thread that receives the message. They do not restrict every channel action: reads and administrative actions have separate permissions. They also do not confine CLI calls without a bound source conversation or replace filesystem, shell, or sandbox restrictions. See [Tool policy](/gateway/config-tools/tool-policy) and [Per-agent access profiles](/gateway/security/tool-permissions#per-agent-access-profiles-multi-agent) for the related controls.
+Both options apply to every bound turn. To confine only turns that start in certain kinds of conversation, list those kinds (`direct`, `group`, or `channel`) in `confineChatTypes`. A turn from a listed kind can only send to its own conversation: guarded actions that target any other conversation, on the same provider or on another one, are denied whatever `allowWithinProvider` and `allowAcrossProviders` say. Turns from other kinds keep those settings. For example, this stops a group or channel turn from messaging the owner's DM or another chat, while a DM turn can still post to a group:
+
+```json5
+{
+  tools: {
+    message: {
+      crossContext: {
+        confineChatTypes: ["group", "channel"],
+      },
+    },
+  },
+}
+```
+
+`confineChatTypes` is empty by default. It uses the conversation kind the channel reports for the turn, so calls without a bound source conversation are not confined. A per-agent `confineChatTypes` replaces the global list; `[]` lifts a global confinement for that agent. A broadcast from a confined turn is checked per target: the current conversation is delivered, and every other target reports a cross-context denial without being sent.
+
+Same-provider checks compare the conversation a send or poll reaches. In a Telegram forum topic, the topic target, the chat id with that topic's `threadId`, and a bare chat id that inherits the current topic all count as the current conversation for a send or poll; another topic in the same chat does not. Other guarded actions, such as renaming a topic, must name the current topic as their target, and any `threadId` they pass must be the current topic too. Creating a topic is judged on the chat that receives the new topic, so a turn in a topic cannot create another topic there, while a turn bound to the chat itself can.
+
+On channels that keep a thread apart from the channel target, such as Slack and Matrix, a send, poll or file upload from a turn inside a thread is also judged on the thread it reaches, whether set by `threadId`, inherited from the turn, or, on Slack, chosen by `replyTo`. The current thread, named by its root, counts as the current conversation; another thread in the same channel does not, and neither does the channel's top level, which a send reaches with `topLevel: true` or `threadId: null`, or on Microsoft Teams through a route set to the top-level reply style. On Slack this includes a `/tools/invoke` call bound to a thread by its headers whose send would land at the top level, and a reply sent with `replyBroadcast`, which Slack also posts at the top level. A turn at the channel's top level keeps the threads in its channel, except a Slack Agent View root, which is its own thread.
+
+Edits, deletes, pins, unpins, reactions, unsends and poll votes name a message by id, and Slack, Matrix and Telegram find that message anywhere in the channel, room or chat. OpenClaw cannot tell which thread or topic holds it without asking the provider, so a turn inside a thread or forum topic may only change the thread's root message and the message that started the turn. Its own earlier replies in the thread are refused too.
+
+These controls guard message mutations such as sends, replies, edits, deletes, reactions, and thread creation. On Discord, delivery is checked against the channel or thread that receives the message. They do not restrict every channel action: reads and administrative actions have separate permissions. They also do not confine CLI calls without a bound source conversation or replace filesystem, shell, or sandbox restrictions. See [Tool policy](/gateway/config-tools/tool-policy) and [Per-agent access profiles](/gateway/security/tool-permissions#per-agent-access-profiles-multi-agent) for the related controls.
 
 ## Node execution (`system.run`)
 

@@ -1,6 +1,10 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChatType } from "../../channels/chat-type.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import type { MessageToolsConfig } from "../../config/types.tools.js";
+
+type CrossContextConfig = NonNullable<MessageToolsConfig["crossContext"]>;
 
 let applyCrossContextDecoration: typeof import("./outbound-policy.js").applyCrossContextDecoration;
 let buildCrossContextDecoration: typeof import("./outbound-policy.js").buildCrossContextDecoration;
@@ -128,6 +132,59 @@ describe("outbound policy helpers", () => {
     });
   });
 
+  type ConfinementCase = {
+    name: string;
+    global?: CrossContextConfig;
+    agent?: CrossContextConfig;
+    channel?: string;
+    chatType?: ChatType;
+    expected: "allow" | RegExp;
+  };
+  const confined: CrossContextConfig = { confineChatTypes: ["group"] };
+
+  it.each<ConfinementCase>([
+    {
+      name: "a confined group turn sending to another provider",
+      global: { ...confined, allowAcrossProviders: true },
+      channel: "other",
+      expected: /target provider "other" while bound to "chat".*confineChatTypes/,
+    },
+    {
+      name: "a direct turn when groups are confined",
+      global: confined,
+      chatType: "direct",
+      expected: "allow",
+    },
+    {
+      name: "an untyped turn when groups are confined",
+      global: confined,
+      chatType: undefined,
+      expected: "allow",
+    },
+    {
+      name: "an agent lifting the global confinement",
+      global: confined,
+      agent: { confineChatTypes: [] },
+      expected: "allow",
+    },
+  ])("handles $name", ({ global, agent, channel = "chat", expected, ...rest }) => {
+    expectCrossContextPolicyResult(expected, {
+      cfg: {
+        tools: { message: { crossContext: global } },
+        agents: { entries: { main: { tools: { message: { crossContext: agent } } } } },
+      },
+      channel,
+      action: "send",
+      args: { to: "dm" },
+      toolContext: {
+        currentChannelProvider: "chat",
+        currentChannelId: "room",
+        currentChatType: "chatType" in rest ? rest.chatType : "group",
+      },
+      agentId: "main",
+    });
+  });
+
   it("allows a routable alias of the native current channel", () => {
     expect(() =>
       enforceCrossContextPolicy({
@@ -164,6 +221,39 @@ describe("outbound policy helpers", () => {
       action: "send",
       args: { to: "C1", threadId: "1700000000.000100" },
       toolContext: { currentChannelId: "C1", currentChannelProvider: "workspace" },
+    });
+  });
+
+  // A message id can name a message in any thread of the channel, and core cannot see which.
+  it.each([
+    {
+      action: "react" as const,
+      messageId: "1700000000.000300",
+      expected: /message="1700000000.000300"/,
+    },
+    {
+      action: "unsend" as const,
+      messageId: "1700000000.000300",
+      expected: /message="1700000000.000300"/,
+    },
+    { action: "react" as const, messageId: "1700000000.000200", expected: "allow" as const },
+    {
+      action: "poll-vote" as const,
+      messageId: "1700000000.000300",
+      expected: /message="1700000000.000300"/,
+    },
+  ])("judges a thread turn's $action of message $messageId", ({ action, messageId, expected }) => {
+    expectCrossContextPolicyResult(expected, {
+      cfg: { tools: { message: { crossContext: { allowWithinProvider: false } } } },
+      channel: "workspace",
+      action,
+      args: { to: "C1", messageId },
+      toolContext: {
+        currentChannelId: "C1",
+        currentChannelProvider: "workspace",
+        currentThreadTs: "1700000000.000100",
+        currentMessageId: "1700000000.000200",
+      },
     });
   });
 
