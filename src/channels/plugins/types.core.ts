@@ -229,6 +229,7 @@ export type ChannelTtsVoiceDeliveryCapabilities = {
 
 export type ChannelCapabilities = {
   chatTypes: Array<ChatType | "thread">;
+  roomHandoff?: boolean;
   polls?: boolean;
   reactions?: boolean;
   /** Bot reactions per message; omitted means multiple independent emoji. */
