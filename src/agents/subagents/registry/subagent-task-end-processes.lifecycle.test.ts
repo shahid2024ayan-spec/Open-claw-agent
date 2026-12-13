@@ -22,8 +22,18 @@ import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.j
 import { registerSubagentRun } from "./subagent-registry.js";
 import { writeChildSession } from "./subagent-registry.persistence.test-support.js";
 
+const mocks = vi.hoisted(() => ({ bindings: vi.fn() }));
+vi.mock("../../../infra/outbound/session-binding-service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../infra/outbound/session-binding-service.js")>()),
+  listSessionBindingsBySessionAsync: mocks.bindings,
+}));
+
 const fixture = useSubagentControlFixture();
 beforeEach(async () => captureRuntimeConfigAsyncReader()());
+beforeEach(() => {
+  mocks.bindings.mockReset();
+  mocks.bindings.mockResolvedValue([]);
+});
 const parentKey = "agent:main:main";
 const sleeper = `${JSON.stringify(process.execPath)} -e 'setTimeout(() => {}, 60000)'`;
 
@@ -120,6 +130,9 @@ type EndCause = {
   keeps?: boolean;
   spawnMode?: "session";
   sessionKind?: "dashboard";
+  followupReceipt?: true;
+  hiddenFollowup?: true;
+  binding?: "independent" | "spawn-owned" | "fault";
   end: (runId: string, childKey: string) => unknown;
 };
 
@@ -170,9 +183,43 @@ it.each<EndCause>([
     sessionKind: "dashboard",
     end: (runId: string, key: string) => lifecycle(runId, key, { phase: "end" }),
   },
+  {
+    cause: "hidden follow-up receipt with a binding installed after registration (keeps)",
+    keeps: true,
+    spawnMode: "session",
+    followupReceipt: true,
+    hiddenFollowup: true,
+    binding: "independent",
+    end: (runId: string, key: string) => lifecycle(runId, key, { phase: "end" }),
+  },
+  {
+    cause: "hidden follow-up receipt with a spawn-owned binding",
+    spawnMode: "session",
+    followupReceipt: true,
+    hiddenFollowup: true,
+    binding: "spawn-owned",
+    end: (runId: string, key: string) => lifecycle(runId, key, { phase: "end" }),
+  },
+  {
+    cause: "hidden follow-up receipt when the binding re-read fails",
+    spawnMode: "session",
+    followupReceipt: true,
+    hiddenFollowup: true,
+    binding: "fault",
+    end: (runId: string, key: string) => lifecycle(runId, key, { phase: "end" }),
+  },
 ])(
   "subagent task end: $cause",
-  async ({ cause, end, keeps, spawnMode, sessionKind = "subagent" }) => {
+  async ({
+    cause,
+    end,
+    keeps,
+    spawnMode,
+    sessionKind = "subagent",
+    followupReceipt,
+    hiddenFollowup,
+    binding,
+  }) => {
     if (process.platform === "win32") {
       return;
     }
@@ -192,10 +239,26 @@ it.each<EndCause>([
       cleanup: "keep",
       expectsCompletionMessage: false,
       ...(spawnMode ? { spawnMode } : {}),
+      ...(followupReceipt ? { followupReceipt, hiddenFollowup } : {}),
     });
     const pids = await startChildProcesses(childKey);
     try {
       expect(pids.every(isPidAlive)).toBe(true);
+      if (binding === "independent") {
+        mocks.bindings.mockResolvedValueOnce([
+          { status: "active", targetKind: "subagent", metadata: { boundBy: "system" } },
+        ]);
+      } else if (binding === "spawn-owned") {
+        mocks.bindings.mockResolvedValueOnce([
+          {
+            status: "active",
+            targetKind: "subagent",
+            metadata: { boundBy: "system", spawnOwned: true },
+          },
+        ]);
+      } else if (binding === "fault") {
+        mocks.bindings.mockRejectedValueOnce(new Error("binding read fault"));
+      }
       await end(runId, childKey);
       await vi.waitFor(() => expect(subagentRuns.get(runId)?.execution.endedAt).toBeDefined(), {
         timeout: 30_000,

@@ -176,6 +176,9 @@ function getEndedSubagentTaskScopes(childSessionKey: string, childAgentId?: stri
   const needsVisibilityCheck = runs.some(
     (run) => run.followupReceipt === true && run.hiddenFollowup !== true,
   );
+  const recheckBindingForHiddenReceipt = runs.some(
+    (run) => run.followupReceipt === true && run.hiddenFollowup === true,
+  );
   return {
     scopes: new Set(
       runs.flatMap((run) => [
@@ -185,6 +188,7 @@ function getEndedSubagentTaskScopes(childSessionKey: string, childAgentId?: stri
     ),
     endedAt: Math.max(...runs.map((run) => run.execution.endedAt ?? 0)),
     needsVisibilityCheck,
+    recheckBindingForHiddenReceipt,
   };
 }
 
@@ -218,11 +222,11 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
       continue;
     }
     void runWithGatewayDetachedWorkContinuation(async () => {
-      const visible = ended.needsVisibilityCheck
-        ? await isEndedSubagentTaskVisible(childSessionKey, childAgentId)
-        : false;
-      if (visible !== false) {
-        return;
+      if (ended.needsVisibilityCheck || ended.recheckBindingForHiddenReceipt) {
+        const visible = await isEndedSubagentTaskVisible(childSessionKey, childAgentId);
+        if (ended.needsVisibilityCheck ? visible !== false : visible === true) {
+          return;
+        }
       }
       await stopSessionExecProcesses(
         ended.scopes,
@@ -247,12 +251,11 @@ export async function describeEndedSubagentCommands(
   if (!ended) {
     return undefined;
   }
-  if (
-    (ended.needsVisibilityCheck
-      ? await isEndedSubagentTaskVisible(childSessionKey, childAgentId)
-      : false) !== false
-  ) {
-    return undefined;
+  if (ended.needsVisibilityCheck || ended.recheckBindingForHiddenReceipt) {
+    const visible = await isEndedSubagentTaskVisible(childSessionKey, childAgentId);
+    if (ended.needsVisibilityCheck ? visible !== false : visible === true) {
+      return undefined;
+    }
   }
   return describeEndedTaskCommands(ended.scopes, ended.endedAt);
 }
