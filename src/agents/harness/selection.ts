@@ -20,10 +20,7 @@ import {
   readRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../admitted-run-context.js";
-import {
-  isHostScopedAgentToolActive,
-  runWithAgentRingZeroTools,
-} from "../agent-tools.ring-zero-context.js";
+import { runWithAgentRingZeroTools } from "../agent-tools.ring-zero-context.js";
 import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import type {
   NativeAwareEmbeddedRunAttemptParams,
@@ -47,11 +44,9 @@ import { beginContextEngineLogicalTurn } from "./context-engine-turn-begin.js";
 import { AgentHarnessPreflightError } from "./errors.js";
 import {
   assertAgentHarnessExecutionEnvironment,
-  describeAgentHarnessToolPolicyBlock,
   isSystemAgentOnlyAllowlist,
   resolvePluginHarnessDenyAllToolPolicyPrompt,
   resolvePluginHarnessToolPolicies,
-  type ResolvedPluginHarnessToolPolicies,
 } from "./execution-environment.js";
 import { bindHarnessSettledTurnCallback } from "./host-source-authority.js";
 import {
@@ -69,7 +64,6 @@ import {
   type AgentHarnessPreparedModelProvider,
 } from "./selection-decision.js";
 import {
-  assertPluginHarnessConversationToolPolicySupport,
   resolveAgentHarnessPreparedAuthSupport,
   resolveAgentHarnessPreparedRouteSupport,
 } from "./support.js";
@@ -290,9 +284,25 @@ export async function runAgentHarnessAttempt(
     ? "human-and-question-permission"
     : resolveAgentHarnessQueueInputAdapter(harness);
   const nativeOwnsModel = nativeSessionRuntime?.auth === "native";
+  const consentModel = nativeOwnsModel ? (nativeSessionRuntime.modelRef ?? null) : undefined;
   const nativeModelPolicySupported = harness.nativeModelPolicySupport === "exact";
   assertHarnessModelPolicySupport(harness, params);
   let nativePermissionsConsented = false;
+  const readConsent = (
+    input: Parameters<typeof assertAgentHarnessExecutionEnvironment>[1],
+    config: typeof params.config,
+    handedOffSafeDenies?: readonly string[],
+  ) =>
+    assertAgentHarnessExecutionEnvironment(
+      harness,
+      input,
+      {
+        config,
+        provider: consentModel?.provider ?? input.provider,
+        modelId: consentModel?.model ?? input.modelId,
+      },
+      handedOffSafeDenies,
+    );
   const runPreparedAttempt = async (
     prepared: Parameters<typeof runAgentHarnessLifecycleAttempt>[1],
   ) => {
@@ -332,10 +342,11 @@ export async function runAgentHarnessAttempt(
           if (harness.executionEnvironment === "host-only") {
             // Prepared turns can outlive agent consent; the live config owner
             // must still authorize native work after all asynchronous setup.
-            const currentConsent = await assertAgentHarnessExecutionEnvironment(harness, {
-              ...params,
-              config: readRuntimeConfig(),
-            });
+            const currentConsent = await readConsent(
+              attempt,
+              readRuntimeConfig(),
+              attempt.pluginHarnessToolPolicySafeDeniedTools ?? [],
+            );
             if (nativePermissionsConsented && !currentConsent) {
               const message =
                 "Native runtime consent was revoked before dispatch. Review this chat's permissions before retrying.";
@@ -448,15 +459,11 @@ export async function runAgentHarnessAttempt(
         runWithAgentRingZeroTools(ringZeroTools, async () => {
           // Resolve plugin policy after entering the host scope. Ring-zero tools are
           // trusted setup authority and must survive ordinary deny-all policy.
-          const hostOpenClawAuthority =
-            isHostScopedAgentToolActive("openclaw") &&
-            isSystemAgentOnlyAllowlist(pluginAttempt.params.toolsAllow);
-          nativePermissionsConsented = await assertAgentHarnessExecutionEnvironment(
-            harness,
-            params,
+          nativePermissionsConsented = await readConsent(
+            pluginAttempt.params,
+            pluginAttempt.params.config,
           );
-          let toolPolicies: ResolvedPluginHarnessToolPolicies | undefined;
-          const preparedParams = selection.builtIn
+          const effectiveAttemptParams = selection.builtIn
             ? pluginAttempt.params
             : await preparePluginHarnessParams(
                 pluginAttempt.params,
@@ -465,26 +472,9 @@ export async function runAgentHarnessAttempt(
                 pluginAttempt.setInputAttachmentReadAllowed,
                 attemptParams.runtimePluginToolGrant !== undefined,
                 // Pending native supervision has no model identity to prepare against yet.
-                nativeSessionRuntime?.auth === "native"
-                  ? (nativeSessionRuntime.modelRef ?? null)
-                  : undefined,
+                consentModel,
                 pluginAttempt.setToolPolicyScope,
-                (policies) => {
-                  toolPolicies = policies;
-                },
               );
-          const effectiveAttemptParams =
-            hostOpenClawAuthority && preparedParams.pluginHarnessToolPolicyRestricted
-              ? { ...preparedParams, pluginHarnessToolPolicyRestricted: false }
-              : preparedParams;
-          const preparedToolPolicies = toolPolicies;
-          assertPluginHarnessConversationToolPolicySupport(
-            harness,
-            effectiveAttemptParams.pluginHarnessToolPolicyRestricted === true &&
-              !nativePermissionsConsented,
-            preparedToolPolicies &&
-              (() => describeAgentHarnessToolPolicyBlock(preparedToolPolicies, harness)),
-          );
           // Load the calculator only after admission and final host policy preparation.
           return import("./tool-authority.runtime.js").then(
             ({ withPreparedEmbeddedRunToolAuthority }) => {
