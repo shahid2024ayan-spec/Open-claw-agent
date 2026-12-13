@@ -1,6 +1,14 @@
 // This client-only card uses the signals export to keep its deferred runtime lazy.
 import { createDeferred } from "@solidjs/signals";
-import { createMemo, createSignal, isPending, Loading, onSettled, Show } from "solid-js";
+import {
+  createMemo,
+  createSignal,
+  isPending,
+  Loading,
+  onSettled,
+  Show,
+  useContext,
+} from "solid-js";
 import type { ClawHubRecommendation } from "../../../../../src/shared/clawhub-recommendations.js";
 import { pathForPluginSettings } from "../../../app-route-paths.ts";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../../app/operator-access.ts";
@@ -26,7 +34,7 @@ import { installRequestForDiscoveryDetail } from "../../plugins/plugins-page-mod
 import { resolvePluginCatalogIconUrl } from "../../plugins/presentation.tsx";
 import { installPluginFromChatCard } from "./chat-clawhub-card-install.ts";
 import { ChatClawHubCardRow } from "./chat-clawhub-card-row.tsx";
-import { subscribeClawHubCardUpdates } from "./chat-clawhub-card-updates.ts";
+import { subscribeClawHubCardUpdates, TranscriptPluginCards } from "./chat-clawhub-card-updates.ts";
 import type { ChatClawHubCardProps } from "./chat-clawhub-card.tsx";
 
 registerEnglishCatalog(registerPluginManagementEnglish);
@@ -41,7 +49,7 @@ type CardPresentation = Pick<
   official: boolean;
   inspection?: PluginsInspectResult;
 };
-type CardStatus = CardPresentation & {
+export type CardStatus = CardPresentation & {
   installed: boolean;
   canInstall: boolean;
   /** Official plugins install from this card; the plugin page installs every other one. */
@@ -60,10 +68,11 @@ export function ChatClawHubCardBody(
   props: ChatClawHubCardProps & { onOpenListing: (install?: boolean) => void },
 ) {
   const context = useApplication();
+  const cards = useContext(TranscriptPluginCards);
   let active = true;
   const [revision, setRevision] = createSignal(0, { ownedWrite: true });
   const notify = () => active && setRevision((value) => value + 1);
-  const [statusRequest, setStatusRequest] = createSignal<Promise<StatusRead>>();
+  const [statusRequest, setStatusRequest] = createSignal<StatusRead | Promise<StatusRead>>();
   // Admission stays synchronous; the deferred read lets existing artwork remain visible.
   const status = createDeferred<StatusRead>(() => statusRequest() ?? { status: "empty" });
   const statusPending = () => status().status === "empty" || isPending(() => status());
@@ -89,6 +98,7 @@ export function ChatClawHubCardBody(
     revision();
     return state;
   };
+  let admittedStatus: CardStatus | undefined;
   let generation = 0;
   let controller: AbortController | undefined;
   let previousArgs: unknown[] = [];
@@ -172,6 +182,8 @@ export function ChatClawHubCardBody(
     const args = [
       scope?.client,
       agentId,
+      props.sessionKey,
+      snapshot.hello,
       connection.epoch,
       card?.kind === "plugin" ? snapshot.pluginCapabilities?.generation : undefined,
       card?.id,
@@ -182,11 +194,23 @@ export function ChatClawHubCardBody(
       return;
     }
     previousArgs = args;
+    admittedStatus = undefined;
     controller?.abort();
     const requestGeneration = ++generation;
     if (!scope || !card) {
       setStatusRequest(undefined);
       notify();
+      return;
+    }
+    const canRead = hasOperatorReadAccess(snapshot.hello?.auth ?? null);
+    const entry =
+      card.kind === "plugin" && props.sessionKey && agentId && canRead
+        ? cards?.admit(card.id, props.sessionKey, agentId, force)
+        : undefined;
+    if (entry?.status) {
+      admittedStatus = entry.status;
+      presentCard(entry.status);
+      setStatusRequest({ status: "ready", result: entry.status });
       return;
     }
     const client = scope.client;
@@ -208,7 +232,7 @@ export function ChatClawHubCardBody(
         try {
           const result = await (async (): Promise<CardStatus> => {
             if (card.kind === "plugin") {
-              if (!hasOperatorReadAccess(snapshot.hello?.auth ?? null)) {
+              if (!canRead) {
                 return {
                   ...card,
                   installed: false,
@@ -299,6 +323,10 @@ export function ChatClawHubCardBody(
           if (result.iconUrl && !state.iconUrls[result.iconUrl]) {
             catalogIcons.invalidate(result.iconUrl);
           }
+          if (entry && !result.connection) {
+            entry.status = { ...result, inspection: undefined };
+          }
+          admittedStatus = result;
           presentCard(result);
           return { status: "ready", result };
         } catch (error) {
@@ -321,6 +349,7 @@ export function ChatClawHubCardBody(
   }
   onSettled(() => {
     // Connection edges retire request generations and icon URLs before later replies arrive.
+    cards?.watch(installations);
     const stop = subscribeClawHubCardUpdates(context.gateway, document, load);
     const stopInstallations = installations.subscribe(onInstallProgress);
     return () => {
@@ -496,7 +525,8 @@ export function ChatClawHubCardBody(
         : undefined;
   };
   const runPrimary = () => {
-    if (installing()) {
+    const result = readyStatus();
+    if (!active || installing() || (result && result !== admittedStatus)) {
       return;
     }
     if (authorizing()) {
@@ -508,7 +538,6 @@ export function ChatClawHubCardBody(
       return;
     }
     const progress = installProgress();
-    const result = readyStatus();
     // Only install from the current official listing. Activation and manual recovery stay on the page.
     const retryInstall = progress?.retry?.kind === "install";
     if (result?.install && online() && (!progress || retryInstall)) {
@@ -554,7 +583,7 @@ export function ChatClawHubCardBody(
   );
   return (
     <>
-      <Show when={[props.recommendation, props.agentId]} keyed>
+      <Show when={[props.recommendation, props.agentId, props.sessionKey]} keyed>
         {(_input) => {
           onSettled(() => {
             load();
