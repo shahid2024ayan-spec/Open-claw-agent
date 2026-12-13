@@ -51,6 +51,33 @@ function publishBotRole(...params: Parameters<typeof roomRoster>) {
   fixture.broadcast(roomRoster(...params));
 }
 
+function publishArchive(roomId: string) {
+  const edit = { created_at: skipped.createdAt + 1, content: "" };
+  fixture.broadcast(
+    fixture.signRelay({
+      ...edit,
+      kind: 39000,
+      tags: [
+        ["d", roomId],
+        ["archived", "true"],
+      ],
+    }),
+  );
+  fixture.broadcast(fixture.signRelay({ ...edit, kind: 9002, tags: [["h", roomId]] }));
+}
+
+async function restoreDirectoryRoom(bus: Awaited<ReturnType<typeof startBus>>, roomId: string) {
+  fixture.events.push(
+    fixture.signRelay({
+      kind: 39000,
+      created_at: skipped.createdAt + 2,
+      content: "",
+      tags: [["d", roomId]],
+    }),
+  );
+  await bus.refreshDirectory();
+}
+
 function notifyBotMembership(roomId: string, kind: 44100 | 44101, createdAt: number) {
   const event = fixture.signRelay({
     kind,
@@ -83,6 +110,76 @@ function hasSender(bus: Awaited<ReturnType<typeof startBus>>) {
     .listGroupMembers({ groupId: skipped.roomId })
     .some((member) => member.id === fixture.senderPublicKey);
 }
+
+it("delivers a running reply when another Buzz room is archived", async () => {
+  const healthy = randomUUID();
+  const archived = fixture.roomId;
+  publishBotRole(healthy, "bot", skipped.createdAt);
+  const running = Promise.withResolvers<void>();
+  const stopped = Promise.withResolvers<void>();
+  const delivered = Promise.withResolvers<void>();
+  const bus = await startBus({
+    channelIds: [healthy, archived],
+    onMessage: async (message, activeBus, signal) => {
+      messages.push(message.text);
+      if (messages.length === 2) {
+        running.resolve();
+      }
+      if (message.channelId === archived) {
+        signal.addEventListener("abort", () => stopped.resolve(), { once: true });
+        await stopped.promise;
+        return;
+      }
+      await stopped.promise;
+      signal.throwIfAborted();
+      await activeBus.sendText({ channelId: message.channelId, text: `reply: ${message.text}` });
+      delivered.resolve();
+    },
+    onMessageError: delivered.reject,
+  });
+  const [original] = roomSubscriptionIds(healthy);
+  const [retired] = roomSubscriptionIds(archived);
+  expect(fixture.hasSubscription(retired!)).toBe(true);
+  fixture.sendMessage("in progress", undefined, healthy);
+  fixture.sendMessage("also running");
+  await running.promise;
+  publishArchive(archived);
+  await delivered.promise;
+  expect(fixture.received.filter((event) => event.kind === 9)).toMatchObject([
+    { content: "reply: in progress", tags: expect.arrayContaining([["h", healthy]]) },
+  ]);
+  expect(bus.directory.activeRoomIds()).toEqual([healthy]);
+  expect(fixture.hasSubscription(original!)).toBe(true);
+  expect(fixture.hasSubscription(retired!)).toBe(false);
+  expect(fatal).toEqual([]);
+});
+
+it("retires an archived room while another room is still loading history", async () => {
+  const other = randomUUID();
+  publishBotRole(other, "bot", skipped.createdAt);
+  const history = fixture.pauseNextRoomHistory();
+  const started = Promise.withResolvers<AbortSignal>();
+  const changed = Promise.withResolvers<void>();
+  fixture.sendMessage("retained", skipped.createdAt);
+  const starting = startBus({
+    channelIds: [other, fixture.roomId],
+    since: () => skipped.createdAt,
+    onMessage: async (_message, _bus, signal) => {
+      started.resolve(signal);
+    },
+    onRoomDirectoryChanged: () => changed.resolve(),
+  });
+  await history.started;
+  const signal = await started.promise;
+  publishArchive(fixture.roomId);
+  await changed.promise;
+  const retiredBeforeEose = signal.aborted;
+  history.release();
+  const bus = await starting;
+  expect(retiredBeforeEose).toBe(true);
+  expect(bus.directory.activeRoomIds()).toEqual([other]);
+  expect(fatal).toEqual([]);
+});
 
 it("restores a skipped room without replacing healthy subscriptions", async () => {
   const unavailable = vi.fn<(error: Error) => void>();
@@ -212,6 +309,17 @@ it("retains a newer non-Bot roster when a later grant query returns an older Bot
   expect(hasSender(bus)).toBe(false);
   expect(fatal).toEqual([]);
 
+  publishArchive(skipped.roomId);
+  await bus.refreshDirectory();
+  const restoredQuery = fixture.pauseNextMembershipQuery();
+  await restoreDirectoryRoom(bus, skipped.roomId);
+  await restoredQuery.started;
+  restoredQuery.release();
+  await bus.sendText({ channelId: fixture.roomId, text: "restored denial ordering barrier" });
+  await bus.refreshDirectory();
+  expect(roomSubscriptionIds(skipped.roomId)).toEqual([]);
+  expect(hasSender(bus)).toBe(false);
+
   publishBotRole(skipped.roomId, "bot", skipped.createdAt + 5);
   notifyBotMembership(skipped.roomId, 44100, skipped.createdAt + 5);
   await vi.waitFor(() => expect(roomSubscriptionIds(skipped.roomId)).toHaveLength(1));
@@ -221,7 +329,67 @@ it("retains a newer non-Bot roster when a later grant query returns an older Bot
   expect(fatal).toEqual([]);
 });
 
-it.each(["live downgrade", "shutdown during reconciliation"] as const)(
+it.each(["before history", "during reconciliation", "after reconciliation"] as const)(
+  "keeps a pending removal denied across archive until a confirmed rejoin %s",
+  async (phase) => {
+    const { roomId, senderPublicKey } = fixture;
+    const healthy = randomUUID();
+    publishBotRole(healthy, "bot", skipped.createdAt);
+    const bus = await startBus({ channelIds: [healthy, roomId] });
+    const memberChange = (type: "member_removed" | "member_joined", offset: number) =>
+      fixture.broadcast(
+        fixture.signRelay({
+          kind: 40099,
+          created_at: skipped.createdAt + offset,
+          content: JSON.stringify({ type, target: senderPublicKey }),
+          tags: [["h", roomId]],
+        }),
+      );
+    const rejoin = () => {
+      memberChange("member_joined", 3);
+      publishBotRole(roomId, "bot", skipped.createdAt + 3);
+    };
+    const query = fixture.pauseNextMembershipQuery();
+    memberChange("member_removed", 1);
+    await query.started;
+    expect(bus.directory.isMember(roomId, senderPublicKey)).toBe(false);
+    publishArchive(roomId);
+    await bus.refreshDirectory();
+    query.release();
+
+    if (phase === "before history") {
+      rejoin();
+      await restoreDirectoryRoom(bus, roomId);
+    } else {
+      const history = fixture.pauseNextRoomHistory();
+      await restoreDirectoryRoom(bus, roomId);
+      await history.started;
+      const snapshot = fixture.pauseNextMembershipQuery();
+      history.release();
+      await snapshot.started;
+      if (phase === "after reconciliation") {
+        snapshot.release();
+        await bus.refreshDirectory();
+      }
+      expect(bus.directory.isMember(roomId, senderPublicKey)).toBe(false);
+      fixture.sendMessage("removed before rejoin");
+      await bus.refreshDirectory();
+      rejoin();
+      snapshot.release();
+    }
+    await vi.waitFor(() => expect(bus.directory.isMember(roomId, senderPublicKey)).toBe(true), {
+      timeout: 6000,
+    });
+    fixture.sendMessage("confirmed rejoin after archive");
+    await vi.waitFor(() => expect(messages).toContain("confirmed rejoin after archive"));
+    await bus.sendText({ channelId: healthy, text: "healthy after rejoin" });
+    expect(messages).toEqual(["confirmed rejoin after archive"]);
+    expect(fixture.authenticatedSessions()).toBe(1);
+    expect(fatal).toEqual([]);
+  },
+);
+
+it.each(["live downgrade", "shutdown during reconciliation", "archive before EOSE"] as const)(
   "retires pending restoration on %s without late work",
   async (interruption) => {
     let turnSignal: AbortSignal | undefined;
@@ -238,6 +406,21 @@ it.each(["live downgrade", "shutdown during reconciliation"] as const)(
     publishBotRole(skipped.roomId, "bot", skipped.createdAt + 1);
     notifyBotMembership(skipped.roomId, 44100, skipped.createdAt + 1);
     await history.started;
+
+    if (interruption === "archive before EOSE") {
+      const [subscription] = roomSubscriptionIds(skipped.roomId);
+      publishArchive(skipped.roomId);
+      await bus.refreshDirectory();
+      expect(fixture.hasSubscription(subscription!)).toBe(true);
+      history.release();
+      await bus.sendText({ channelId: fixture.roomId, text: "after archive" });
+      await bus.refreshDirectory();
+      expect(fixture.hasSubscription(subscription!)).toBe(false);
+      expect(turnSignal?.aborted).toBe(false);
+      expect(messages).toEqual(["retained generation"]);
+      expect(fatal).toEqual([]);
+      return;
+    }
 
     let reconciliation: ReturnType<BuzzRelayFixture["pauseNextMembershipQuery"]> | undefined;
     if (interruption === "shutdown during reconciliation") {
@@ -275,11 +458,11 @@ it.each(["live downgrade", "shutdown during reconciliation"] as const)(
   },
 );
 
-it.each(["closed", "missing EOSE"] as const)(
+it.each(["closed", "missing EOSE", "archived without EOSE"] as const)(
   "fails the account when restored room history is %s",
   async (failure) => {
     const bus = await startBus();
-    if (failure === "missing EOSE") {
+    if (failure !== "closed") {
       await bus.sendText({ channelId: fixture.roomId, text: "restoration startup barrier" });
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     }
@@ -292,6 +475,15 @@ it.each(["closed", "missing EOSE"] as const)(
       await vi.waitFor(() => expect(fatal).toHaveLength(1), { timeout: 11000 });
       expect(fatal[0]?.message).toContain("closed");
     } else {
+      if (failure === "archived without EOSE") {
+        publishArchive(skipped.roomId);
+        await bus.refreshDirectory();
+        expect(bus.directory.activeRoomIds()).toEqual([fixture.roomId]);
+        await restoreDirectoryRoom(bus, skipped.roomId);
+        await bus.sendText({ channelId: fixture.roomId, text: "healthy during restore" });
+        await bus.refreshDirectory();
+        expect(roomSubscriptionIds(skipped.roomId)).toHaveLength(1);
+      }
       expect(fatal).toEqual([]);
       await vi.advanceTimersByTimeAsync(10_000);
       expect(fatal).toHaveLength(1);
