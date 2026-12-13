@@ -71,6 +71,7 @@ export function claimUsageBillingPaths<T>(params: {
   claim: (leafId: string | null, order: number) => T;
   maskSuperseded: () => boolean;
   markInherited: (leafId: string) => void;
+  markInheritedCopies: () => void;
 }): { active: T; flat: boolean } {
   // Only branches that were actually active keep a bill after an in-place cut.
   const active = params.claim(params.leafId, 0);
@@ -81,10 +82,41 @@ export function claimUsageBillingPaths<T>(params: {
   // A rewrite supersedes even an inherited bill, so build the mask over the full union.
   const hasSelected = params.maskSuperseded();
   const flat = !params.hasLeafControl && !hasSelected;
+  let inherited = false;
   for (const id of params.inherited) {
     params.markInherited(id);
+    inherited = true;
+  }
+  // A rewrite copy of inherited history re-records a turn the source counted.
+  if (inherited) {
+    params.markInheritedCopies();
   }
   return { active, flat };
+}
+
+/** Adds every rewrite copy of an inherited record, including copies of copies. */
+function addInheritedCopies<T extends Record<string, unknown>>(
+  records: readonly T[],
+  inherited: Set<T>,
+): void {
+  const ids = new Set<string>();
+  for (const record of inherited) {
+    const id = readNonBlankString(record.id);
+    if (id) {
+      ids.add(id);
+    }
+  }
+  // A copy follows the record it supersedes in transcript order.
+  for (const record of records) {
+    const supersedes = readNonBlankString(record.supersedesEntryId);
+    if (supersedes && ids.has(supersedes)) {
+      inherited.add(record);
+      const id = readNonBlankString(record.id);
+      if (id) {
+        ids.add(id);
+      }
+    }
+  }
 }
 
 function selectBilledTranscriptPaths<T extends Record<string, unknown>>(
@@ -143,6 +175,9 @@ function selectBilledTranscriptPaths<T extends Record<string, unknown>>(
         inherited.add(node.entry);
       }
     },
+    markInheritedCopies() {
+      addInheritedCopies(records, inherited);
+    },
   });
   // Some legacy appenders emitted no IDs. With no reachable path or controls,
   // fall back to file order rather than dropping the transcript's usage.
@@ -200,9 +235,9 @@ export function selectBilledUsageEntries(
 /**
  * Fork, branched sessions and subagent parent forks copy history into a new transcript. The
  * header's `inheritedThrough` names copied events whose paths the source transcript (or its own
- * sources) already counts; those paths are dropped here. Copied events off them (an inactive
- * source branch) still count, because no source did. Paths follow the canonical transcript tree,
- * so leaf controls resolve to their targets.
+ * sources) already counts; those paths, and rewrite copies of their events, are dropped here.
+ * Copied events off them (an inactive source branch) still count, because no source did. Paths
+ * follow the canonical transcript tree, so leaf controls resolve to their targets.
  */
 export function dropInheritedTranscriptEvents<T extends Record<string, unknown>>(
   records: readonly T[],
@@ -220,5 +255,9 @@ export function dropInheritedTranscriptEvents<T extends Record<string, unknown>>
       inherited.add(node.entry);
     }
   }
-  return inherited.size > 0 ? selected.filter((record) => !inherited.has(record)) : selected;
+  if (inherited.size === 0) {
+    return selected;
+  }
+  addInheritedCopies(records, inherited);
+  return selected.filter((record) => !inherited.has(record));
 }
