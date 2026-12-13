@@ -628,6 +628,7 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
       }
       const { response, release } = await fetchWithSsrFGuard({
         url: `${baseUrl}/${model}`,
+        headerOrigin: new URL(baseUrl).origin,
         signal: req.signal,
         init: {
           method: "POST",
@@ -645,10 +646,14 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
         auditContext: "fal-image-generate",
       });
       try {
-        await assertOkOrThrowHttpError(response, "fal image generation failed");
+        await assertOkOrThrowHttpError(response, "fal image generation failed", {
+          requestHeaders: headers,
+        });
 
         const payload = parseFalImageGenerationResponse(
-          await readProviderJsonResponse(response, "fal.image-generation"),
+          await readProviderJsonResponse(response, "fal.image-generation", {
+            requestHeaders: headers,
+          }),
         );
         const images: GeneratedImageAsset[] = [];
         for (const entry of payload.images) {
