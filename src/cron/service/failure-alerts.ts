@@ -500,7 +500,7 @@ function maybeEmitFailureAlert(
     consecutiveCount: number;
     delivery?: CronDeliveryTrace;
     terminalOneShot?: boolean;
-    previousAlertNotDelivered?: boolean;
+    previousFailureAlert?: CronFailureNotificationDelivery;
     deferredNotifications: DeferredCronNotifications;
   },
 ): void {
@@ -607,7 +607,7 @@ function maybeEmitFailureAlert(
       params.job,
       alertConfig,
       incident,
-      params.previousAlertNotDelivered,
+      params.previousFailureAlert?.status === "not-delivered",
     );
     if (!notification) {
       return;
@@ -646,6 +646,7 @@ function maybeEmitFailureAlert(
         error: params.error,
         errorReason: params.errorReason,
         runAtMs: params.runAtMs,
+        previousFailureAlert: params.previousFailureAlert,
         terminal,
       }),
     });
@@ -696,7 +697,7 @@ export function finalizeCronFailureNotifications(
     terminalOneShot?: boolean;
     /** A quick re-run for a provider outage is scheduled; alert/repair wait for its outcome. */
     pendingTransientRetry?: boolean;
-    previousAlertNotDelivered?: boolean;
+    previousFailureAlert?: CronFailureNotificationDelivery;
     replay?: boolean;
     deferredNotifications: DeferredCronNotifications;
   },
@@ -731,7 +732,7 @@ export function finalizeCronFailureNotifications(
           ? params.job.state.consecutiveSkipped
           : params.job.state.consecutiveErrors) ?? 0,
       terminalOneShot: params.terminalOneShot,
-      previousAlertNotDelivered: params.previousAlertNotDelivered,
+      previousFailureAlert: params.previousFailureAlert,
       deferredNotifications: params.deferredNotifications,
     });
   } else if (
@@ -750,7 +751,7 @@ export function finalizeCronFailureNotifications(
         errorReason: params.job.state.lastErrorReason,
         route: params.alertConfig,
       }),
-      params.previousAlertNotDelivered,
+      params.previousFailureAlert?.status === "not-delivered",
     );
     if (!notification) {
       return;

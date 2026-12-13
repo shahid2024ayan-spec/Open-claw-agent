@@ -90,6 +90,25 @@ function applyError(
 }
 
 describe("CronService failure repair", () => {
+  it("includes the prior alert delivery outcome in the owner repair brief", () => {
+    const { deferredNotifications } = applyError(
+      {
+        state: {
+          consecutiveErrors: 1,
+          lastFailureNotificationDelivered: true,
+          lastFailureNotificationDeliveryStatus: "delivered",
+        },
+      },
+      { error: "workspace unavailable" },
+    );
+    expect(deferredNotifications).toContainEqual(
+      expect.objectContaining({
+        kind: "failure-repair",
+        text: expect.stringContaining("Previous failure alert delivery: delivered."),
+      }),
+    );
+  });
+
   it.each<[string, Partial<CronJob>]>([
     [
       "failureAlert",
