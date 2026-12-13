@@ -258,7 +258,7 @@ export async function wake(
       closedRepeating.push(slot);
     }
   }
-  if (receiver && receiver !== inWindow && (inWindow || waiting.size > 1)) {
+  if (receiver && receiver !== inWindow && (inWindow || waiting.size + closedCron.length > 1)) {
     let best = inWindow;
     let receiverMayRunAtMs = Infinity;
     // Without an in-window slot, allow the next daily opening to cross a skipped DST hour.
