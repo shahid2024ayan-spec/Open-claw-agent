@@ -173,18 +173,16 @@ function getEndedSubagentTaskScopes(childSessionKey: string, childAgentId?: stri
   ) {
     return undefined;
   }
-  const needsVisibilityCheck = runs.some(
-    (run) => run.followupReceipt === true && run.hiddenFollowup !== true,
-  );
-  const recheckBindingForHiddenReceipt = runs.some(
-    (run) => run.followupReceipt === true && run.hiddenFollowup === true,
-  );
   let latestRun = runs[0];
   for (const run of runs) {
     if ((run.execution.endedAt ?? 0) > (latestRun.execution.endedAt ?? 0)) {
       latestRun = run;
     }
   }
+  const needsVisibilityCheck =
+    latestRun.followupReceipt === true && latestRun.hiddenFollowup !== true;
+  const recheckBindingForHiddenReceipt =
+    latestRun.followupReceipt === true && latestRun.hiddenFollowup === true;
   return {
     scopes: new Set(
       runs.flatMap((run) => [

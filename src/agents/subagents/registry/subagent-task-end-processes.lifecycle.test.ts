@@ -292,6 +292,63 @@ it.each<EndCause>([
   60_000,
 );
 
+it("a confirmed-hidden receipt cleans up when the binding re-read fails beside an older unclassified receipt", async () => {
+  if (process.platform === "win32") {
+    return;
+  }
+  const childKey = "agent:main:subagent:mixed-history";
+  const storePath = await writeChildSession(fixture.stateDir, parentKey, "parent");
+  await writeChildSession(fixture.stateDir, childKey, "mixed-history");
+  const receipt = {
+    childSessionKey: childKey,
+    childAgentId: "main",
+    sessionEntry: loadSessionEntry({ storePath, sessionKey: childKey }),
+    requesterSessionKey: parentKey,
+    requesterAgentId: "main",
+    requesterDisplayKey: parentKey,
+    cleanup: "keep",
+    expectsCompletionMessage: false,
+    spawnMode: "session",
+    followupReceipt: true,
+  } as const;
+  await registerSubagentRun({ ...receipt, runId: "older-receipt", task: "older" });
+  lifecycle("older-receipt", childKey, { phase: "end" });
+  await vi.waitFor(
+    () => expect(subagentRuns.get("older-receipt")?.execution.endedAt).toBeDefined(),
+    { timeout: 30_000 },
+  );
+  await fixture.settle();
+  await registerSubagentRun({
+    ...receipt,
+    runId: "current-receipt",
+    task: "current",
+    hiddenFollowup: true,
+  });
+  const pids = await startChildProcesses(childKey);
+  try {
+    expect(pids.every(isPidAlive)).toBe(true);
+    mocks.bindings.mockRejectedValueOnce(new Error("binding read fault"));
+    lifecycle("current-receipt", childKey, { phase: "end" });
+    await vi.waitFor(
+      () => expect(subagentRuns.get("current-receipt")?.execution.endedAt).toBeDefined(),
+      { timeout: 30_000 },
+    );
+    await fixture.settle();
+    expect(pids.filter(isPidAlive)).toEqual([]);
+    expect(liveInScope(childKey)).toEqual([]);
+    expect(await describeEndedSubagentCommands(childKey, "main")).toBeDefined();
+    expect(mocks.bindings).toHaveBeenCalledTimes(1);
+  } finally {
+    for (const pid of pids) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // Already stopped.
+      }
+    }
+  }
+}, 60_000);
+
 it("a later publication of an ended child's row leaves a replacement session's processes", async () => {
   if (process.platform === "win32") {
     return;
