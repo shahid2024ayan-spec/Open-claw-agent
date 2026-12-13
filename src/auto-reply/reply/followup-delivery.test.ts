@@ -11,6 +11,7 @@ import { captureSessionTarget } from "../../sessions/session-controller.target.j
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js";
+import { setBlockReplyDelivery } from "./block-reply-delivery.js";
 import { deliverFollowupDecision, resolveFollowupDeliveryDecision } from "./followup-delivery.js";
 import {
   createAccounting,
@@ -1008,6 +1009,35 @@ describe("deliverFollowupDecision", () => {
       deliveryState.enqueue.mockReset();
     }
   });
+
+  it.each(["suppressed", "mixed", "fallback-veto"] as const)(
+    "observes only delivered followup answers from channel receipts: %s",
+    async (kind) => {
+      const onObservedReplyDelivery = vi.fn();
+      deliveryState.routeReply.mockReset().mockResolvedValue({
+        ok: true,
+        delivered: false,
+        suppressed: true,
+        reason: "channel_transform",
+      });
+      if (kind === "mixed") {
+        deliveryState.routeReply.mockResolvedValueOnce({ ok: true, delivered: true });
+      }
+      if (kind === "fallback-veto") {
+        deliveryState.routeReply.mockResolvedValue({ ok: false, delivered: false });
+      }
+      await deliverDecision({
+        defaults: createDefaults(async () => {
+          setBlockReplyDelivery(Promise.resolve({ outcome: "channel-transform" }));
+        }),
+        runId: "drained-followup",
+        onObservedReplyDelivery,
+        decision: { kind: "deliver", payloads: [{ text: "first" }, { text: "second" }] },
+      });
+      expect(deliveryState.routeReply).toHaveBeenCalledTimes(2);
+      expect(onObservedReplyDelivery.mock.calls).toEqual(kind === "mixed" ? [[true]] : []);
+    },
+  );
 
   it("keeps block-status delivery out of the assistant transcript", async () => {
     deliveryState.routeReply.mockReset();

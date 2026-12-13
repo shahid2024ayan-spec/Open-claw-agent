@@ -25,7 +25,7 @@ import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import {
   getReplyPayloadMetadata,
-  isHostNoticePayload,
+  isAnswerPayload,
   isReplyPayloadTerminalContent,
   markReplyPayloadForSourceSuppressionDelivery,
   selectAutomationReplyPayloads,
@@ -427,6 +427,7 @@ export async function deliverFollowupDecision(params: {
   runFollowup: (run: FollowupRun) => Promise<void>;
   kind?: ReplyDispatchKind;
   onObservedReplyDelivery?: (terminal: boolean) => Promise<void> | void;
+  onBlockAnswerDelivered?: () => void;
 }) {
   const { decision, turn, defaults, onObservedReplyDelivery } = params;
   if (decision.kind === "suppress") {
@@ -498,10 +499,13 @@ export async function deliverFollowupDecision(params: {
   }
   const runId = params.runId;
   const kind = params.kind ?? "final";
-  const observe = (payload: ReplyPayload) =>
-    onObservedReplyDelivery?.(
-      kind === "final" && isReplyPayloadTerminalContent(payload) && !isHostNoticePayload(payload),
-    );
+  const observe = (payload: ReplyPayload) => {
+    const answer = isAnswerPayload(payload);
+    if (kind === "block" && answer) {
+      params.onBlockAnswerDelivered?.();
+    }
+    return onObservedReplyDelivery?.(kind === "final" && answer);
+  };
   const mirror =
     decision.kind === "deliver" && params.kind && params.kind !== "final" ? false : undefined;
   const resolved = decision.resolved;
@@ -653,10 +657,7 @@ export async function deliverFollowupDecision(params: {
       await dispatchPayload(payload);
     } else if (isRoutableChannel(originatingChannel) && originatingTo) {
       const metadata = getReplyPayloadMetadata(payload);
-      const answerReply =
-        isReplyPayloadTerminalContent(payload) && !isHostNoticePayload(payload)
-          ? originReply
-          : undefined;
+      const answerReply = isAnswerPayload(payload) ? originReply : undefined;
       const result = await routeReply({
         payload:
           finalSourceId !== undefined

@@ -9,11 +9,18 @@ import { decideTurnGrant } from "../../gateway/operator-admission.js";
 import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import {
+  readSessionTurnHealth,
+  recordResolvedSessionTurn,
+  startSessionTurnHealth,
+  stopSessionTurnHealth,
+} from "../../logging/session-turn-health.js";
+import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
+import { setBlockReplyDelivery } from "./block-reply-delivery.js";
 import { createAccounting, createSettledExecution } from "./followup-delivery.test-helpers.js";
 import type { FollowupExecutionResult } from "./followup-turn-execution.js";
 import type { FollowupRun } from "./queue.js";
@@ -245,6 +252,95 @@ describe("createFollowupRunner", () => {
       expect(onQueuedFollowupSettled).toHaveBeenCalledExactlyOnceWith("completed", answer);
     },
   );
+
+  it.each([
+    "batch veto",
+    "batch failed",
+    "batch delivered",
+    "origin failed",
+    "unroutable veto",
+    "mixed delivered",
+    "prior error",
+  ] as const)("settles the drained answer at its delivery owner: %s", async (path) => {
+    using cleanup = new DisposableStack();
+    startSessionTurnHealth();
+    cleanup.defer(stopSessionTurnHealth);
+    recordResolvedSessionTurn(turn.runId, path === "prior error" ? "error" : "completed", 75);
+    const batchOwned = path.startsWith("batch");
+    const deliver = vi.fn(async (batch: QueuedFollowupReplyBatch) => {
+      if (path === "batch failed") {
+        throw new Error("no delivery");
+      }
+      if (path === "batch delivered") {
+        batch.onAnswerDelivered?.();
+      }
+    });
+    if (batchOwned) {
+      turn.queued.queuedFollowupReplyDisposition = { kind: "deliver", deliver };
+    } else if (path === "origin failed" || path === "mixed delivered" || path === "prior error") {
+      turn.queued.originatingChannel = turn.queued.run.messageProvider = "telegram";
+      turn.queued.originatingTo = "telegram:42";
+      if (path === "mixed delivered") {
+        state.route.mockResolvedValueOnce({ ok: true, delivered: true });
+      }
+      state.route.mockResolvedValueOnce({ ok: false, delivered: false, error: "offline" });
+    }
+    state.resolveDecision.mockResolvedValueOnce({
+      kind: "deliver",
+      payloads:
+        path === "mixed delivered" ? [{ text: "one" }, { text: "two" }] : [{ text: "answer" }],
+    });
+    const actual =
+      await vi.importActual<typeof import("./followup-delivery.js")>("./followup-delivery.js");
+    state.deliver.mockImplementationOnce(actual.deliverFollowupDecision);
+    const fallback = vi.fn(async () => {
+      setBlockReplyDelivery(Promise.resolve({ outcome: "channel-transform" }));
+    });
+    await createRunner(path === "unroutable veto" ? { opts: { onBlockReply: fallback } } : {})(
+      turn.queued,
+    );
+    if (batchOwned) {
+      expect(deliver).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ runId: turn.runId, payloads: [{ text: "answer" }] }),
+      );
+    }
+    if (path === "origin failed") {
+      expect(state.route).toHaveBeenCalledOnce();
+    }
+    if (path === "unroutable veto") {
+      expect(fallback).toHaveBeenCalledOnce();
+    }
+    expect(readSessionTurnHealth()).toEqual({
+      turnErrors: path === "prior error" ? 1 : 0,
+      replyLatency:
+        path === "batch delivered" || path === "mixed delivered"
+          ? { p95Ms: 75, sampleCount: 1 }
+          : { p95Ms: null, sampleCount: 0 },
+    });
+  });
+
+  it("retains a source-delivered reply sample when the queued final is vetoed", async () => {
+    using cleanup = new DisposableStack();
+    startSessionTurnHealth();
+    cleanup.defer(stopSessionTurnHealth);
+    recordResolvedSessionTurn(turn.runId, "completed", 75);
+    state.completedSourceDelivery = true;
+    turn.queued.originatingChannel = turn.queued.run.messageProvider = "telegram";
+    turn.queued.originatingTo = "telegram:1234";
+    state.resolveDecision.mockResolvedValueOnce({ kind: "deliver", payloads: [{ text: "final" }] });
+    state.route.mockResolvedValueOnce({
+      ok: true,
+      delivered: false,
+      suppressed: true,
+      reason: "channel_transform",
+    });
+    const { deliverFollowupDecision } =
+      await vi.importActual<typeof import("./followup-delivery.js")>("./followup-delivery.js");
+    state.deliver.mockImplementationOnce(deliverFollowupDecision);
+    await createRunner()(turn.queued);
+    expect(state.route).toHaveBeenCalledOnce();
+    expect(readSessionTurnHealth().replyLatency).toEqual({ p95Ms: 75, sampleCount: 1 });
+  });
 
   it.each([
     { kind: "pending", failed: false, visible: false },

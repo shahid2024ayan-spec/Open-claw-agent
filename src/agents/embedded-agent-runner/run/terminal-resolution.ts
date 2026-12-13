@@ -41,6 +41,7 @@ import {
   resolveReplyExpectation,
   shouldDeliverMissingReplyNotice,
 } from "../../reply-completion.js";
+import { recordAgentReplyHealth } from "../../reply-turn-health.js";
 import { hasPendingSessionToolHandoff } from "../../tools/session-tool-handoff.js";
 import { log } from "../logger.js";
 import type { EmbeddedRunReplayState } from "../replay-state.js";
@@ -690,8 +691,8 @@ async function completeEmbeddedRun(
       input.prepared.agentMeta.terminalReceipt.sourceReplyDelivered = true;
     }
   }
-  return {
-    action: "complete",
+  const completed = {
+    action: "complete" as const,
     result: attachEmbeddedFinalPresentation(input, {
       payloads: terminalPayloads?.length ? terminalPayloads : undefined,
       ...(!error && input.attempt.diagnosticTrace
@@ -792,4 +793,7 @@ async function completeEmbeddedRun(
       sourceReplyDeliveryState,
     }),
   };
+  const missingStop = !stopReason && !input.intentionalTerminalCompletion;
+  recordAgentReplyHealth(input.runParams, completed.result, terminalTimedOut, missingStop);
+  return completed;
 }

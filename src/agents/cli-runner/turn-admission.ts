@@ -10,6 +10,8 @@ import {
   createDiagnosticEmbeddedRunOwner,
   closeDiagnosticEmbeddedRunOwner,
 } from "../../logging/diagnostic-run-activity.js";
+import { recordResolvedSessionTurn } from "../../logging/session-turn-health.js";
+import { CommandLane } from "../../process/lanes.js";
 import {
   LEGACY_IMPLICIT_AGENT_ID,
   normalizeAgentId,
@@ -21,17 +23,22 @@ import {
   markReplyOperationExecutionStarted,
 } from "../../sessions/session-controller.state.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
+import { isSignalTimeoutReason } from "../failover-error.js";
 import { assertModelFallbackTranscriptContinuable } from "../model-fallback-transcript-continuation.js";
+import { recordAgentReplyHealth } from "../reply-turn-health.js";
 import {
   withGatewayToolCallerIdentity,
   getGatewayToolCallerIdentity,
 } from "../tools/gateway-caller-context.js";
 import { isClaudeCliBackend } from "./cli-run-settlement.js";
 import {
+  classifyCliRunFailure,
   runClaudeCliAgentTurnWithDiagnostics,
   type ClaudeCliRunDiagnosticLifecycle,
 } from "./run-diagnostics.js";
 import type { RunCliAgentParams } from "./types.js";
+
+const MAIN_LANE: string = CommandLane.Main;
 
 /** Prepares and runs one CLI-backed agent turn. */
 export async function runWithCliTurn(
@@ -109,7 +116,7 @@ export async function runWithCliTurn(
       }
       const caller = getGatewayToolCallerIdentity();
       try {
-        return await withGatewayToolCallerIdentity(
+        const result = await withGatewayToolCallerIdentity(
           caller && { ...caller, watchdogAttempt: diagnosticOwner.watchdogAttempt },
           () =>
             withAgentRunLifecycleGeneration(lifecycleGeneration, () =>
@@ -123,6 +130,27 @@ export async function runWithCliTurn(
                 : run(admittedParams),
             ),
         );
+        const implicitManual =
+          !params.trigger &&
+          !params.inputProvenance &&
+          !params.controlOperation &&
+          !params.trustedInternalHandoff &&
+          params.promptOrigin !== "host" &&
+          params.executionMode !== "side-question" &&
+          params.bootstrapContextRunKind !== "cron" &&
+          (!params.lane || params.lane === MAIN_LANE);
+        recordAgentReplyHealth(
+          implicitManual ? { ...params, trigger: "manual" } : params,
+          result,
+          signal.aborted && isSignalTimeoutReason(signal.reason),
+        );
+        return result;
+      } catch (error) {
+        recordResolvedSessionTurn(
+          params.runId,
+          classifyCliRunFailure(error, signal) === "aborted" ? "interrupted" : "error",
+        );
+        throw error;
       } finally {
         if (ownedDiagnostics) {
           closeDiagnosticEmbeddedRunOwner(diagnosticOwner);
