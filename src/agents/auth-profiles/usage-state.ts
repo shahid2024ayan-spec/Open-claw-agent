@@ -425,6 +425,43 @@ export function clearExpiredCooldowns(store: AuthProfileStore, now?: number): bo
   return mutated;
 }
 
+/** Clear the named profiles' transient cooldowns (rate_limit, overloaded), keeping billing and auth blocks and known shared limits. */
+export function clearTransientCooldowns(
+  store: AuthProfileStore,
+  profileIds: ReadonlySet<string>,
+): boolean {
+  const usageStats = store.usageStats;
+  if (!usageStats) {
+    return false;
+  }
+
+  let mutated = false;
+  for (const [profileId, stats] of Object.entries(usageStats)) {
+    if (!stats || !profileIds.has(profileId)) {
+      continue;
+    }
+    const reason = stats.cooldownReason;
+    // A modelless reset is a known shared provider limit; no model check disproved it.
+    const shared = stats.rateLimitReset;
+    if (reason === "rate_limit" && shared && !shared.model && shared.at > Date.now()) {
+      continue;
+    }
+    if (reason === "rate_limit" || reason === "overloaded") {
+      for (const field of cooldownFields) {
+        stats[field] = undefined;
+      }
+      if (!resolveProfileUnusableUntil(stats)) {
+        stats.errorCount = 0;
+        stats.failureCounts = undefined;
+      }
+      usageStats[profileId] = stats;
+      mutated = true;
+    }
+  }
+
+  return mutated;
+}
+
 /**
  * Infer the most likely reason all candidate profiles are currently unavailable.
  *
