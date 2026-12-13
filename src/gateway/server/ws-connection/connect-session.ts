@@ -7,12 +7,14 @@ import { ConnectErrorDetailCodes } from "../../../../packages/gateway-protocol/s
 import { ErrorCodes, PROTOCOL_VERSION } from "../../../../packages/gateway-protocol/src/index.js";
 import { getRuntimeConfig } from "../../../config/io.js";
 import { captureAuthenticatedNodePairingState } from "../../../infra/device-pairing-node-state.js";
+import { rebindPersonalNodeOwners } from "../../../infra/device-pairing-node.js";
 import { compareOpenClawReleaseVersions } from "../../../infra/npm-registry-spec.js";
 import { loadVoiceWakeRoutingConfig } from "../../../infra/voicewake-routing.js";
 import { loadVoiceWakeConfig } from "../../../infra/voicewake.js";
 import { resolveLocalNodeId } from "../../../node-host/local-id.js";
 import { roleScopesAllow } from "../../../shared/operator-scope-compat.js";
 import { recordRemoteNodeInfo, refreshRemoteNodeBins } from "../../../skills/runtime/remote.js";
+import { prepareUserProfileRoleAuthority } from "../../../state/user-channel-identity-operations.js";
 import { classifyTailscaleLogin } from "../../../state/user-profiles-tailscale-login.js";
 import {
   isBrowserCopilotClient,
@@ -292,6 +294,31 @@ export async function attachAuthenticatedGatewayConnect(
   const preparedProfile = profileAdmission.prepared;
   const authenticatedUserProfile =
     remoteIngressPrincipal?.authenticatedUserProfile ?? preparedProfile?.profile;
+  if (
+    state.personalNodeOwnerProfileId &&
+    authenticatedUserProfile &&
+    authenticatedUserProfile.profileId !== state.personalNodeOwnerProfileId
+  ) {
+    const storedOwner = state.personalNodeOwnerProfileId;
+    let mergedOwner: string | undefined;
+    try {
+      mergedOwner = (await prepareUserProfileRoleAuthority(storedOwner))?.profileId;
+    } catch (error) {
+      await rejectUnavailableProfileConnect(context, error);
+      return;
+    }
+    if (mergedOwner !== authenticatedUserProfile.profileId) {
+      await rejectNodePairing("personal node belongs to another account");
+      return;
+    }
+    try {
+      await rebindPersonalNodeOwners({ fromProfileIds: [storedOwner], toProfileId: mergedOwner });
+    } catch (error) {
+      await rejectUnavailableProfileConnect(context, error);
+      return;
+    }
+    state.personalNodeOwnerProfileId = mergedOwner;
+  }
   // Identity-derived scopes must be capped only after their durable profile is known.
   // Configured roles fail closed if profile storage or provider verification is unavailable.
   const scopesStartedAt = performance.now();
@@ -335,7 +362,9 @@ export async function attachAuthenticatedGatewayConnect(
     return;
   }
   const pluginSurfaceUrls: Record<string, string> = {};
-  const pluginNodeCapabilitySurfaces = indexPluginNodeCapabilitySurfaces(pluginNodeCapabilities);
+  const pluginNodeCapabilitySurfaces = indexPluginNodeCapabilitySurfaces(
+    state.personalNodeOwnerProfileId ? [] : pluginNodeCapabilities,
+  );
   const pendingPluginNodeCapabilities: Array<{
     surface: PluginNodeCapabilitySurface;
     capability: string;
@@ -407,6 +436,9 @@ export async function attachAuthenticatedGatewayConnect(
     authenticatedOperator && connectParams.client.id === GATEWAY_CLIENT_IDS.CONTROL_UI;
   const controlUiAdmin = authenticatedControlUi && scopes.includes(ADMIN_SCOPE);
   const internal: NonNullable<GatewayWsClient["internal"]> = {
+    ...(state.personalNodeOwnerProfileId
+      ? { personalNodeOwnerProfileId: state.personalNodeOwnerProfileId }
+      : {}),
     ...(isLocalClient ? { isLocalClient: true as const } : {}),
     ...(isLocalBackendClient ? { localBackendClient: true as const } : {}),
     ...(context.handler.ingressAttribution.kind === "openclaw-id-tunnel"

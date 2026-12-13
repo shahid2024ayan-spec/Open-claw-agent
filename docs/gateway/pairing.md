@@ -46,9 +46,9 @@ the Gateway checks its pairing identity and generation against the persisted
 approval and limits access to the capabilities and commands that connection
 declared.
 
-Node-originated agent requests and voice transcripts retain the pairing identity
-and generation that admitted them. If a turn waits in the session queue, the
-Gateway rechecks that authority when the turn is selected, before preflight or
+For administrator-managed shared nodes, agent requests and voice transcripts
+retain the pairing identity and generation that admitted them. If a turn waits
+in the session queue, the Gateway rechecks that authority when the turn is selected, before preflight or
 model execution. Removing and re-pairing the node does not restore an older
 queued turn. Reconnecting with the same pairing remains valid, and work that
 already started may finish.
@@ -77,6 +77,107 @@ become visible again if it is still stored. It still requires explicit approval.
 An upgrade cannot recover an already deleted request: the node must submit a
 fresh capability request for the operator to review. Existing device pairing and
 previously approved capabilities are separate from that pending request.
+
+## Personal devices on a shared Gateway
+
+A signed-in person can approve the `node` role for their own device without
+receiving Gateway-wide pairing or administrator scopes. With an updated Gateway
+and iOS app, the app finishes account sign-in first, then approves its exact
+pending node-role request through that device's signed operator connection.
+
+The `device.pair.approvePersonal` RPC accepts only `{ requestId }`. It requires
+an authenticated personal profile, a proven device key, and existing
+`operator.sessions.write` access (or broader write/admin access). The Gateway
+binds approval to that connection's device ID, public key, and account. Shared
+owner credentials, anonymous callers, assistant/synthetic callers, another
+device's request, scope upgrades, and another account's existing personal node
+cannot use this path.
+
+Personal enrollment is not capability consent:
+
+- Command surfaces still need their usual separate approval. Personal enrollment
+  does not grant `operator.pairing`.
+- Personal nodes cannot provide shared execution hosts, shared plugin tools,
+  or administrator-sensitive host commands, even when those commands appear in
+  a capability approval.
+- Other accounts without `operator.admin` cannot see the device in `node.list`
+  or `node.describe`, invoke it, or queue work on it.
+- A pairing manager without `operator.admin` does not see another person's
+  personal device in `node.pair.list` or `device.pair.list`, and cannot
+  approve or reject its pending device or capability requests, rename it,
+  remove its node role, or remove the device. `/pair` commands from an
+  admitted run follow the same rule. Rotating or revoking its node token
+  requires `operator.admin`, and its other tokens require `operator.admin` or
+  being the owner. The `device.pair.*` and `node.pair.*` requested and
+  resolved events still reach every `operator.pairing` client, so such a
+  manager can see that a personal device asked to pair or was resolved.
+  Shared nodes keep the usual `operator.pairing` reach. Administrators manage
+  every device.
+- Personal node chat and voice requests require an explicit session and the same
+  device's active signed-in operator connection. They use that account's normal
+  session access. Subscriptions are delivered through the operator connection,
+  not the shared-node subscription channel. On a personal device, the iOS app
+  sends an `openclaw://agent` link without a `sessionKey` to the chat it has
+  open, and shows that session in its confirmation prompt. It learns that the
+  device is personal from `personalNode` in the node connection's hello. On a
+  shared node such a link still goes to the `node-<nodeId>` session, as before.
+
+Ownership is retained in the existing device-pairing record across Gateway
+restarts and node-token rotation. When an administrator merges the owner's
+profile into another (`users.merge`, or `users.linkEmail` when it merges the
+old holder), the device moves to the surviving profile, together with devices
+of profiles merged earlier into the source. Merges made at sign-in (GitHub or
+OpenClaw ID) move the device when it next connects as the surviving profile.
+If moving the device fails after a merge, the merge stays done, the owner sees
+the device again after its next connection, and other ordinary accounts are
+still refused. Self-service cannot reactivate an explicitly
+revoked node token or adopt an existing shared node. To change a personal device
+into a shared node, an administrator must remove its node role and use ordinary
+administrator-approved enrollment.
+
+<Warning>
+Older Gateways and direct state writers do not enforce or preserve personal-node
+ownership. Remove personal node roles before any older Gateway or direct writer
+operates on this state, whether through a planned downgrade or a rollback. An
+[automatic update rollback](/install/updating/rollback-and-recovery#protected-release-rollback)
+can start the previous release without an operator step. This matters for a
+personal device enrolled while the first release with this feature is in its
+update trial, when that update then fails. The rollback discards such an
+enrollment only when the update raised the state database's reader version;
+otherwise the enrollment stays for the previous release. Existing shared-node pairings are
+unchanged by this feature.
+</Warning>
+
+An older Gateway that rotates or reissues a personal device's node token drops
+its owner. Upgrading again does not restore the owner: the device stays a
+shared node. To restore it, an administrator removes its node role, and the
+owner enrolls the device again from the app.
+
+### Who a personal device is protected from
+
+Personal enrollment keeps one account's device out of other ordinary accounts'
+node lists, invocations, and queued work, and out of the reach of pairing
+managers who are not administrators. It is not isolation between people
+who do not trust each other. These stay trusted, as described in the
+[trust model](/gateway/security/trust-model#scope-one-trust-boundary-per-gateway):
+
+- Administrators (`operator.admin`), who can list, invoke, and manage the device.
+- The verified channel owner's `/pair` commands, which keep Gateway-wide
+  pairing reach.
+- Anyone with access to the Gateway host or its state database.
+- Trusted plugins running in the Gateway.
+- Shared agents. A message from the device reaches an agent that other people
+  may also operate.
+
+For real separation between people, run separate Gateways.
+
+### Platform support
+
+The Gateway API is platform-neutral. Today only the iOS app enrolls itself as
+a personal device. The Android app still uses the older pairing methods. Apple
+Watch keeps the owner of a personal iPhone over its HTTP route but has no
+personal onboarding of its own. The iOS share extension keeps its own identity
+and administrator-approved enrollment.
 
 ## One-paste node pairing
 
@@ -284,9 +385,9 @@ previously relied on broader host or session tool access may need adjustment.
 This hardening keeps node events from escalating into host-level tool access
 beyond what the node's trust boundary permits.
 
-An `agent.request` node event can deliver a reply and a standard receipt through
-the named session's saved channel route. If that session has no saved route, the
-agent request still runs without external delivery. Clients that need to choose
+For an administrator-managed shared node, an `agent.request` event can deliver
+a reply and a standard receipt through the named session's saved channel route.
+If that session has no saved route, the agent request still runs without external delivery. Clients that need to choose
 another recipient or send custom text must use the operator-authorized `agent`
 or `send` RPC.
 
