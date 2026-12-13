@@ -1,11 +1,13 @@
+import { SESSION_ABORT_KEEPS_QUEUE } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
-import { hasOperatorReadAccess } from "../../app/operator-access.ts";
+import { hasOperatorReadAccess, invitedSessionAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { isGatewayCapabilityAdvertised } from "../../lib/gateway-methods.ts";
 import {
   readSessionMethodAccess,
   readSessionMethodScopeAccess,
@@ -17,7 +19,10 @@ import {
   scopedAgentListParamsForSession,
   scopedAgentParamsForSession,
 } from "../../lib/sessions/navigation.ts";
-import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import {
+  areUiSessionKeysEquivalent,
+  isSubagentSessionKey,
+} from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
@@ -522,7 +527,7 @@ export function createChatPaneSessionActionCallbacks(params: {
   state: ChatPageHost;
   sessionParticipationBlocked: boolean;
   onDenied: (reason: string) => void;
-  onAbort: () => void;
+  onAbort: (scope?: "session") => void;
   onRewind: (entryId: string) => Promise<boolean>;
   onFork: (entryId: string) => Promise<void>;
 }): SessionActionCallbacks {
@@ -558,32 +563,43 @@ export function createChatPaneSessionActionCallbacks(params: {
   };
   const readAccess = () => {
     const snapshot = params.getSnapshot();
-    const hasLocalRun = Boolean(state.chatRunId);
-    const access = readChatSessionActionAccess(snapshot, hasLocalRun, {
-      session: selectedChatSessionRow(state),
-      runId: state.chatRunId,
+    const session = selectedChatSessionRow(state);
+    const invited = invitedSessionAccess(session) === "send";
+    const exact =
+      invited ||
+      session?.classification === "subagent" ||
+      isSubagentSessionKey(sessionKey) ||
+      !isGatewayCapabilityAdvertised(snapshot, SESSION_ABORT_KEEPS_QUEUE);
+    const access = readChatSessionActionAccess(snapshot, Boolean(runId) && exact, {
+      session,
+      runId,
     });
+    const sessionStop = !exact && access.abort.allowed;
+    if (!exact && runId && !sessionStop) {
+      access.abort = readChatSessionActionAccess(snapshot, true, { session, runId }).abort;
+    }
     // Offline Stop captures intent only. The pane retires runs on client
     // replacement; replay checks the original client and current action access.
     if (
       snapshot.client &&
-      hasLocalRun &&
+      runId &&
       recoveryScope &&
       !access.abort.allowed &&
       access.abort.cause === "disconnected"
     ) {
       access.abort = { allowed: true, requiredScope: "operator.write" };
     }
-    return access;
+    return { ...access, sessionStop, canStop: (!invited || runId) && access.abort.allowed };
   };
   const access = readAccess();
-  const requireCurrent = (action: SessionAction): boolean => {
-    const current = readAccess()[action];
-    if (current.allowed) {
-      return true;
+  const requireCurrent = (action: SessionAction) => {
+    const current = readAccess();
+    const grant = current[action];
+    if (grant.allowed) {
+      return current;
     }
-    params.onDenied(current.reason);
-    return false;
+    params.onDenied(grant.reason);
+    return undefined;
   };
   return {
     onQueueCopy: (id) =>
@@ -592,11 +608,12 @@ export function createChatPaneSessionActionCallbacks(params: {
         inputId: id.slice("pending-input:".length),
       }),
     onAbort:
-      params.sessionParticipationBlocked || !access.abort.allowed
+      params.sessionParticipationBlocked || !access.canStop
         ? undefined
         : () => {
-            if (ownsActionTarget() && requireCurrent("abort")) {
-              params.onAbort();
+            const current = ownsActionTarget() && requireCurrent("abort");
+            if (current && current.canStop) {
+              params.onAbort(current.sessionStop ? "session" : undefined);
             }
           },
     onCompact:

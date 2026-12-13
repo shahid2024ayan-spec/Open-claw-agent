@@ -2,6 +2,7 @@
 /* @vitest-environment-options {"url":"http://chat-pane-stop.test/"} */
 
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { SESSION_ABORT_KEEPS_QUEUE } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { createTestSessionCapability } from "../../lib/sessions/session-capability.test-support.ts";
@@ -47,9 +48,11 @@ function createStopFixture(scopes = ["operator.write"], useSessionOwner = false)
     updatedAt: 1,
   };
   state.sessionsResult = sessionsWith(session);
+  const initialHello = sessionMutationGatewayHello(scopes);
+  initialHello.features = { ...initialHello.features, capabilities: [SESSION_ABORT_KEEPS_QUEUE] };
   let snapshot: ApplicationGatewaySnapshot = {
     ...pane.context.gateway.snapshot,
-    hello: sessionMutationGatewayHello(scopes),
+    hello: initialHello,
   };
   state.hello = snapshot.hello;
   const onDenied = vi.fn();
@@ -59,7 +62,7 @@ function createStopFixture(scopes = ["operator.write"], useSessionOwner = false)
       state,
       sessionParticipationBlocked,
       onDenied,
-      onAbort: () => void handleAbortChat(state, { preserveDraft: true }),
+      onAbort: (scope) => void handleAbortChat(state, { preserveDraft: true, scope }),
       onRewind: vi.fn(async () => true),
       onFork: vi.fn(async () => {}),
     });
@@ -117,22 +120,54 @@ describe("chat pane compact intent", () => {
 });
 
 describe("chat pane Stop intent", () => {
-  it("lets a send participant stop an exact run without session-wide authority", async () => {
-    const fixture = createStopFixture(["operator.sessions.read"]);
-    Object.assign(fixture.session, { sharingRole: "member", invitedAccess: "send" });
+  it("stops the session like /stop even with a local run and keeps the draft", async () => {
+    const fixture = createStopFixture();
+    fixture.callbacks().onAbort?.();
+    expect(fixture.request).toHaveBeenCalledExactlyOnceWith("sessions.abort", {
+      key: fixture.session.key,
+      userInitiated: true,
+    });
+    expect(fixture.state.chatMessage).toBe("keep this draft");
+  });
+
+  it("keeps exact Stop when the Gateway does not guarantee queued follow-ups", () => {
+    const fixture = createStopFixture();
     const stop = fixture.callbacks().onAbort;
-    expect(stop).toBeTypeOf("function");
+    fixture.reconnect(undefined, ["chat.abort", "sessions.abort"]);
     stop?.();
-    await vi.waitFor(() =>
+    expect(fixture.request).toHaveBeenCalledExactlyOnceWith("chat.abort", {
+      sessionKey: fixture.session.key,
+      runId: "original-run",
+      userInitiated: true,
+    });
+  });
+
+  it.each(["operator.sessions.read", "operator.write"])(
+    "keeps send invitations on exact Stop even with %s",
+    async (scope) => {
+      const fixture = createStopFixture([scope]);
+      Object.assign(fixture.session, { sharingRole: "member", invitedAccess: "send" });
+      fixture.callbacks().onAbort?.();
       expect(fixture.request).toHaveBeenCalledExactlyOnceWith("chat.abort", {
         sessionKey: fixture.session.key,
         runId: "original-run",
         userInitiated: true,
-      }),
-    );
-    expect(fixture.state.chatMessage).toBe("keep this draft");
-    fixture.state.chatRunId = null;
-    expect(fixture.callbacks().onAbort).toBeUndefined();
+      });
+      expect(fixture.state.chatMessage).toBe("keep this draft");
+      fixture.state.chatRunId = null;
+      expect(fixture.callbacks().onAbort).toBeUndefined();
+    },
+  );
+
+  it("keeps the subagent confirmation bound to the displayed child run", () => {
+    const fixture = createStopFixture();
+    fixture.session.classification = "subagent";
+    fixture.callbacks().onAbort?.();
+    expect(fixture.request).toHaveBeenCalledExactlyOnceWith("chat.abort", {
+      sessionKey: fixture.session.key,
+      runId: "original-run",
+      userInitiated: true,
+    });
   });
 
   it.each(["read", "suggest", undefined] as const)(
