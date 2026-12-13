@@ -11,10 +11,13 @@ export function formatChatSelectionQuote(annotation: ChatSelectionAnnotation): s
   let paragraph = false;
   let literal = false;
   const prepared = annotation.quoteText?.split("\n");
-  const quote = annotation.text
-    .trimEnd()
-    .split("\n")
+  const fenced = prepared !== undefined && /^`{3,}$/.test(prepared[0] ?? "");
+  const lines = fenced ? prepared : annotation.text.trimEnd().split("\n");
+  const quote = lines
     .map((line, index) => {
+      if (fenced) {
+        return `> ${line}`;
+      }
       if (!line.trim()) {
         paragraph = false;
         return ">";
