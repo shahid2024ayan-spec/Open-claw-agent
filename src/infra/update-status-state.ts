@@ -2,7 +2,10 @@ import type {
   UpdateAvailable,
   UpdateScheduleState,
 } from "../../packages/gateway-protocol/src/index.js";
+import { VERSION } from "../version.js";
+import type { InstallOwner } from "./install-owner.js";
 import type { UpdateCampaignController } from "./update-campaign.js";
+import { normalizeUpdateChannel, resolveEffectiveUpdateChannel } from "./update-channels.js";
 
 export type { UpdateAvailable } from "../../packages/gateway-protocol/src/index.js";
 
@@ -25,6 +28,18 @@ export function withoutUpdateCampaign(schedule: UpdateScheduleState): UpdateSche
 function withoutUpdateTarget(schedule: UpdateScheduleState): UpdateScheduleState {
   const { target: _target, campaign: _campaign, ...rest } = schedule;
   return rest;
+}
+
+export function hostUpdateSchedule(configured?: string | null, owner?: InstallOwner) {
+  const input = { configChannel: normalizeUpdateChannel(configured), currentVersion: VERSION };
+  const { channel } = resolveEffectiveUpdateChannel({ ...input, installKind: "host" });
+  const install = { kind: "host" as const, ...(owner ? { owner } : {}) };
+  return { channel, autoEnabled: false, install };
+}
+export function syncHostUpdateSchedule(owner: InstallOwner | null, configured?: string) {
+  if (owner || updateScheduleCache?.install?.kind === "host") {
+    updateScheduleCache = owner ? hostUpdateSchedule(configured, owner) : null;
+  }
 }
 
 function sameUpdateAvailable(a: UpdateAvailable | null, b: UpdateAvailable | null): boolean {

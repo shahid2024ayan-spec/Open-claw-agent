@@ -592,6 +592,25 @@ describe("renderUpdates", () => {
   });
 
   it.each([
+    [true, true, "Managed by OpenClaw.app", "OpenClaw.app", "managed by", "Update OpenClaw.app."],
+    [true, false, "managed by the app or host", "Host-managed", "managed by", undefined],
+    [true, null, "Update status unavailable", "n/a", "Automatic", undefined],
+    [false, false, "Checking for updates…", "n/a", "Reconnecting", "Reconnecting to the Gateway"],
+  ] as const)("renders host/pending status (%s, %s)", (ok, mode, title, name, auto, h) => {
+    const o = { schemaVersion: 1, owner: "macos-app", displayName: name, updateHint: h! } as const;
+    const i = mode === null ? undefined : { kind: "host" as const, owner: mode ? o : undefined };
+    const s = ok ? { channel: "stable", autoEnabled: false, install: i } : null;
+    const update = { updateSchedule: s, updateAvailable: null };
+    renderUpdates({ connected: ok, canUpdate: ok, update });
+    const q = (k: string) => now().querySelector(`.updates-event__${k}`);
+    const state = [now().dataset.tone, Boolean(q("mark svg")), Boolean(button("Update anyway"))];
+    expect(state).toEqual(["quiet", mode === null, mode === null]);
+    expect(q("title")?.textContent).toContain(title);
+    expect([q("body")?.textContent, text("Installed as")]).toEqual([h, `Installed as${name}`]);
+    expect(text("Automatic updates")).toContain(auto);
+  });
+
+  it.each([
     ["dev", "package", true],
     ["dev", "git", false],
     ["stable", "package", false],

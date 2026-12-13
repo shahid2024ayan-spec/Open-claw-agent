@@ -10,6 +10,7 @@ import { resolveEffectiveUpdateChannel, type UpdateChannel } from "./update-chan
 import { checkUpdateStatus, type UpdateCheckResult } from "./update-check.js";
 import { updateInstallRootsMatch } from "./update-install-root.js";
 import type { StartupInstallStatus } from "./update-install-status.types.js";
+import { hostUpdateSchedule } from "./update-status-state.js";
 
 export async function resolveStartupInstallStatus(
   fetchRemoteGit: boolean,
@@ -195,9 +196,7 @@ export function withUpdateInstallStatus(
   root: string | null,
 ): UpdateScheduleState {
   if (update.installKind === "host") {
-    // Host ownership is not a package/Git update target in the Gateway protocol.
-    const { install: _install, target: _target, campaign: _campaign, ...rest } = schedule;
-    return { ...rest, autoEnabled: false };
+    return hostUpdateSchedule(schedule.channel, update.installOwner);
   }
   if (update.installKind === "immutable") {
     const { target: _target, campaign: _campaign, ...rest } = schedule;

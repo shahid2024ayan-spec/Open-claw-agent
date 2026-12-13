@@ -1,3 +1,4 @@
+import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import type {
   UpdateAvailable,
   UpdateScheduleState,
@@ -136,6 +137,14 @@ export function projectUpdateAvailable(
     latestVersion: updateAvailable.latestVersion,
     channel: updateAvailable.channel,
   };
+}
+
+export function projectUpdateSchedule(state?: UpdateScheduleState | null, caps?: string[] | null) {
+  if (state?.install?.kind !== "host" || caps?.includes(GATEWAY_CLIENT_CAPS.UPDATE_HOST_INSTALL)) {
+    return state ?? undefined;
+  }
+  const { install: _install, ...legacy } = state;
+  return legacy;
 }
 
 export type GatewayUpdateAvailableEventPayload = {

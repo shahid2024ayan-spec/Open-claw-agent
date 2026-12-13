@@ -139,11 +139,13 @@ async function requestStatus(
   getRuntimeConfig: () => OpenClawConfig,
   params: { refreshCheckout?: boolean } = {},
   logGateway?: { warn: ReturnType<typeof vi.fn> },
+  caps: string[] = ["update-host-install"],
 ) {
   const respond = vi.fn();
   await updateStatusHandlers["update.status"]!({
     params,
     respond,
+    client: { connect: { caps } },
     context: { getRuntimeConfig, logGateway },
   } as never);
   return respond;
@@ -340,7 +342,13 @@ it("keeps the optional schedule unknown when local identity cannot resolve its c
   expect(install).toHaveBeenCalledExactlyOnceWith(false, expect.any(AbortSignal));
 });
 
+const host = () => ({ kind: "host" as const, owner: createMacosAppInstallOwner() });
+const dev = { channel: "dev" as const, autoEnabled: false };
 it("preserves host-managed policy when authored automatic updates are enabled", async () => {
+  cache({ ...dev, channel: "stable", install: host() });
+  expect((await status(makeConfig("dev", true))).schedule).toEqual({ ...dev, install: host() });
+  expectPartialReply(await requestStatus(() => makeConfig(), {}, undefined, []), { schedule: dev });
+  expect(install).not.toHaveBeenCalled();
   install.mockResolvedValue(
     installAt("host", "/opt/OpenClaw.app/openclaw", { installOwner: createMacosAppInstallOwner() }),
   );
@@ -348,11 +356,11 @@ it("preserves host-managed policy when authored automatic updates are enabled", 
   stalePackageSchedule("stable");
   const config = makeConfig("stable", true);
 
-  expect((await status(config)).schedule).toEqual({ channel: "stable", autoEnabled: false });
+  expect((await status(config)).schedule).toEqual({ ...dev, channel: "stable", install: host() });
   expect(config.update?.auto?.enabled).toBe(true);
 });
 
-it("omits app-owned install and stale package targets from the protocol schedule", async () => {
+it("keeps app-owned install and omits stale package targets from the protocol schedule", async () => {
   stalePackageSchedule("dev", false);
   install.mockResolvedValue(
     installAt("host", "/opt/OpenClaw.app/openclaw", {
@@ -362,7 +370,7 @@ it("omits app-owned install and stale package targets from the protocol schedule
 
   const result = await status(makeConfig(), { refreshCheckout: true });
 
-  expect(result.schedule).toEqual({ channel: "dev", autoEnabled: false });
+  expect(result.schedule).toEqual({ ...dev, install: host() });
   expect(result.updateAvailable).toBeNull();
 });
 

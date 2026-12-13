@@ -9,6 +9,7 @@ import { createInfoWarnErrorDebugLogger as createLog } from "../../test/helpers/
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as immutableInstallRecord from "../infra/update-immutable-install-record.js";
+import * as updateState from "../infra/update-status-state.js";
 import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
 import { createPluginRecord } from "../plugins/loader-records.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
@@ -371,6 +372,7 @@ describe("prepareGatewayPluginBootstrap startup plugins", () => {
         expect(result.baseGatewayMethods).toEqual(
           owner ? ["ping", "update.status"] : ["ping", "update.status", "update.run"],
         );
+        expect(updateState.getUpdateSchedule()?.install?.owner?.owner).toBe(owner);
       });
     },
   );

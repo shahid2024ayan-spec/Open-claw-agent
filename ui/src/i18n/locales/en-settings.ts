@@ -1560,6 +1560,7 @@ const enSettings = {
       package: "Package",
       git: "Git checkout",
       immutable: "Immutable release",
+      host: "Host-managed",
       unknown: "Unknown",
     },
     page: {

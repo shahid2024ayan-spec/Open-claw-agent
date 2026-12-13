@@ -37,10 +37,11 @@ export function getGatewayUpdateSchedule(
     schedule &&
     (schedule.channel === channel || (campaign && schedule.campaign?.id === campaign.id))
       ? withoutUpdateCampaign(schedule)
-      : { channel };
+      : { channel, ...(schedule?.install?.kind === "host" ? { install: schedule.install } : {}) };
   const result = {
     ...facts,
     autoEnabled:
+      facts.install?.kind !== "host" &&
       Boolean(cfg.update?.auto?.enabled) &&
       cfg.update?.checkOnStart !== false &&
       !isTruthyEnvValue(process.env.OPENCLAW_NO_AUTO_UPDATE),

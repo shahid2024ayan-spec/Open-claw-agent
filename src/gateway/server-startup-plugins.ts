@@ -7,6 +7,7 @@ import { formatErrorMessageWithCode } from "../infra/errors.js";
 import { readInstallOwner } from "../infra/install-owner.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { installationRoot } from "../infra/update-immutable-install.js";
+import { syncHostUpdateSchedule } from "../infra/update-status-state.js";
 import {
   collectConfiguredMemoryEmbeddingStartupProviderOwners,
   collectRegisteredEmbeddingProviderIds,
@@ -237,7 +238,9 @@ export async function prepareGatewayPluginBootstrap(params: {
 
   const installRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
   // Advertisement uses only packaging markers and layout shape, never adoption records.
-  let externallyManaged = Boolean(await readInstallOwner(installRoot));
+  const owner = await readInstallOwner(installRoot);
+  syncHostUpdateSchedule(owner, params.cfgAtStart.update?.channel);
+  let externallyManaged = Boolean(owner);
   if (!externallyManaged && installRoot) {
     try {
       externallyManaged = Boolean(await installationRoot(installRoot));

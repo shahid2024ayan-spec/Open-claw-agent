@@ -91,7 +91,13 @@ it.each(["stable", "beta", "dev", "extended-stable"] as const)(
     expect(runCommandWithTimeout).not.toHaveBeenCalled();
     expect(runAutoUpdate).not.toHaveBeenCalled();
     expect(getUpdateAvailable()).toBeNull();
-    expect(getUpdateSchedule()).toEqual({ channel, autoEnabled: false });
+    const install = { kind: "host", owner: JSON.parse(MACOS_APP_INSTALL_OWNER_MARKER) };
+    expect(getUpdateSchedule()).toEqual({ channel, autoEnabled: false, install });
+    lifecycle.installStatus = undefined;
+    const base = { log: { info: vi.fn() }, allowInTests: true, isNixMode: false };
+    const getConfig = () => ({ update: { channel: "beta" as const, checkOnStart: false } });
+    await runGatewayUpdateCheck({ ...base, getConfig }, lifecycle);
+    expect(getUpdateSchedule()).toEqual({ channel: "beta", autoEnabled: false, install });
     expect(lifecycle.campaign?.getState()).toBeUndefined();
   },
 );
