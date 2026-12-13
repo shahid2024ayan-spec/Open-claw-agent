@@ -108,26 +108,23 @@ export function prepareCommandTranscriptReply(rawCommandText: string, replyText:
   return redactCommandTranscriptText(normalizeCommandTranscriptText(rawCommandText), replyText);
 }
 
-type CommandExchangeParams = Pick<
+type CommandExchangeOwnerParams = Pick<
   Parameters<typeof appendAssistantMessageToSessionTranscript>[0],
-  | "agentId"
-  | "sessionKey"
-  | "expectedSessionId"
-  | "expectedLifecycleRevision"
-  | "expectedWriterRunId"
-  | "storePath"
-  | "config"
-  | "assertCurrent"
-  | "beforeMessageWrite"
-  | "contextFreeCommand"
-> & {
-  commandText: string;
-  replyText: string;
-  commandId: string;
-  replyId: string;
-  /** The command already committed its input as a user turn; record only the reply. */
-  commandInputCommitted?: boolean;
-};
+  "agentId" | "sessionKey" | "storePath" | "config" | "contextFreeCommand" | "expectedWriterRunId"
+>;
+
+type CommandExchangeParams = CommandExchangeOwnerParams &
+  Pick<
+    Parameters<typeof appendAssistantMessageToSessionTranscript>[0],
+    "expectedSessionId" | "expectedLifecycleRevision" | "assertCurrent" | "beforeMessageWrite"
+  > & {
+    commandText: string;
+    replyText: string;
+    commandId: string;
+    replyId: string;
+    /** The command already committed its input as a user turn; record only the reply. */
+    commandInputCommitted?: boolean;
+  };
 
 /** A local effect committed; this records its outcome, not delivery of the reply. */
 export function recordCommittedCommandExchange(params: CommandExchangeParams) {
@@ -137,13 +134,18 @@ export function recordCommittedCommandExchange(params: CommandExchangeParams) {
 /** Bounds how often a deferred exchange re-waits when follow-up turns keep the session busy. */
 const MAX_DEFERRED_COMMAND_EXCHANGE_WAITS = 8;
 
+type DeferredTranscriptRunParams = CommandExchangeOwnerParams & {
+  persistDeferredInput?: () => Promise<unknown>;
+  onDeferredSettled?: () => void;
+};
+
 /**
  * A started turn owns the session's model-context fence until it commits. A context-bearing
  * exchange appended inside that window invalidates the turn's prepared answer, so it waits
  * until no turn is executing. Rows coordinated with a writer run or kept out of context
  * cannot move the fence.
  */
-function resolveExchangeTarget(params: CommandExchangeParams): SessionTarget | undefined {
+function resolveExchangeTarget(params: CommandExchangeOwnerParams): SessionTarget | undefined {
   const sessionKey = params.sessionKey.trim();
   try {
     // Same physical owner the recorder writes to; a logical key can span several stores.
@@ -162,7 +164,7 @@ function resolveExchangeTarget(params: CommandExchangeParams): SessionTarget | u
 }
 
 function shouldDeferUntilActiveTurnSettles(
-  params: CommandExchangeParams,
+  params: CommandExchangeOwnerParams,
   target: SessionTarget | undefined,
 ): boolean {
   if (params.contextFreeCommand === true || params.expectedWriterRunId) {
@@ -191,19 +193,88 @@ async function recordDeliveredCommandExchangeNow(params: CommandExchangeParams) 
   }
 }
 
-async function recordAfterActiveTurnSettles(
-  params: CommandExchangeParams,
+async function commitAcknowledgedCommandInput(
+  params: DeferredTranscriptRunParams,
+): Promise<boolean> {
+  if (!params.persistDeferredInput) {
+    return true;
+  }
+  try {
+    return Boolean(await params.persistDeferredInput());
+  } catch {
+    return false;
+  }
+}
+
+async function runAfterActiveTurnSettles(
+  params: CommandExchangeOwnerParams,
   target: SessionTarget | undefined,
+  run: () => Promise<unknown>,
 ) {
   for (let attempt = 0; attempt < MAX_DEFERRED_COMMAND_EXCHANGE_WAITS; attempt += 1) {
     // Only the receiving physical session's turn gates this write.
     await waitForSessionRunIdle(params.sessionKey, undefined, target ? { target } : undefined);
     if (!shouldDeferUntilActiveTurnSettles(params, target)) {
-      return await recordDeliveredCommandExchangeNow(params);
+      return await run();
     }
   }
   logVerbose("Command transcript recording skipped: session stayed busy after delivery");
   return { ok: false as const, reason: "session stayed busy" };
+}
+
+/** Orders deferred Gateway exchanges per physical session: one settles before the next writes. */
+const deferredGatewayExchangeTail = new Map<string, Promise<unknown>>();
+
+function deferredGatewayExchangeKey(
+  params: CommandExchangeOwnerParams,
+  target: SessionTarget | undefined,
+): string {
+  return target
+    ? `${target.storeScope}\u0000${target.sessionKey}\u0000${target.agentId ?? ""}`
+    : `${params.storePath ?? ""}\u0000${params.sessionKey.trim()}`;
+}
+
+export function deferGatewayTranscriptAppendAfterActiveTurn(
+  params: DeferredTranscriptRunParams,
+  append: () => Promise<unknown>,
+): void {
+  const target = resolveExchangeTarget(params);
+  const queueKey = deferredGatewayExchangeKey(params, target);
+  const previous = deferredGatewayExchangeTail.get(queueKey) ?? Promise.resolve();
+  const run = previous
+    .catch(() => undefined)
+    .then(async () => {
+      try {
+        await runAfterActiveTurnSettles(params, target, async () => {
+          if (!(await commitAcknowledgedCommandInput(params))) {
+            logVerbose("Command transcript recording skipped: acknowledged input did not persist");
+            return { ok: false as const, reason: "acknowledged input did not persist" };
+          }
+          return await append();
+        });
+      } catch {
+        logVerbose("Command transcript recording failed after delivery");
+      } finally {
+        params.onDeferredSettled?.();
+      }
+    });
+  deferredGatewayExchangeTail.set(queueKey, run);
+  const forget = () => {
+    if (deferredGatewayExchangeTail.get(queueKey) === run) {
+      deferredGatewayExchangeTail.delete(queueKey);
+    }
+  };
+  void run.then(forget, forget);
+}
+
+export function shouldDeferDeliveredCommandExchange(params: CommandExchangeOwnerParams): boolean {
+  const target = resolveExchangeTarget(params);
+  if (shouldDeferUntilActiveTurnSettles(params, target)) {
+    return true;
+  }
+  // An exchange that is still settling keeps this command behind it even after the turn ends,
+  // so an inline write cannot land between another command's input and its acknowledgement.
+  return deferredGatewayExchangeTail.has(deferredGatewayExchangeKey(params, target));
 }
 
 /**
@@ -214,12 +285,14 @@ async function recordAfterActiveTurnSettles(
 export async function recordDeliveredCommandExchange(params: CommandExchangeParams) {
   const target = resolveExchangeTarget(params);
   if (shouldDeferUntilActiveTurnSettles(params, target)) {
-    void recordAfterActiveTurnSettles(params, target).catch(() => {
+    void runAfterActiveTurnSettles(params, target, () =>
+      recordDeliveredCommandExchangeNow(params),
+    ).catch(() => {
       logVerbose("Command transcript recording failed after delivery");
     });
     return { ok: false as const, reason: "deferred until the active turn settles" };
   }
-  return await recordDeliveredCommandExchangeNow(params);
+  return recordDeliveredCommandExchangeNow(params);
 }
 
 async function recordCommandExchange(params: CommandExchangeParams) {
