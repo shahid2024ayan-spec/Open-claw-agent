@@ -1016,6 +1016,13 @@ the caller omits its progress callback. Wait for an initiated batch to settle
 before reporting its outcome. Apply provider-specific failure normalization only
 after entering the SDK or transport call.
 
+For grouped attachments sent in order, a partial-delivery error can include
+`mediaProgress`. Set `accepted` to the number of files in the accepted prefix
+and `attempted` to the number through the failed request. A separate caption
+adds no files. Count files, even when several share a single message ID.
+Omit this field if either boundary is unknown. Without it, a delayed sender
+cannot select individual files for replay.
+
 The initiation boundary is the call into the provider SDK, CLI runner, or native
 transport. OpenClaw finishes its asynchronous preparation before that call and
 does not hold the interval while awaiting a provider response. Provider libraries

@@ -344,6 +344,58 @@ describe("Telegram send recovery conformance over HTTP", () => {
     },
   );
 
+  it.each([
+    ["Report", 3, 2],
+    ["x".repeat(1200), 1, 2],
+    ["x".repeat(5500), 1, 3],
+  ] as const)(
+    "reports accepted and attempted files when a later request is refused (%#)",
+    async (text, attempted, refusal) => {
+      const doc = path.join(fixture.mediaDir, "report.pdf");
+      await fs.writeFile(doc, "%PDF-1.4\nreport");
+      let dispatch = 0;
+      await expect(
+        sendMessageTelegram("123", text, {
+          ...mediaOptions(),
+          mediaUrls: [doc, ...photos.slice(0, 2), doc],
+          onPlatformSendDispatch: async () => {
+            if (++dispatch === refusal) {
+              throw new PlatformMessageNotDispatchedError("not dispatched", {
+                cause: new Error("offline"),
+                retryable: false,
+              });
+            }
+          },
+        }),
+      ).rejects.toMatchObject({
+        deliveryResult: {
+          mediaProgress: { accepted: 1, attempted },
+          messageIds: refusal === 3 ? ["1", "2"] : ["1"],
+        },
+      });
+      expectMethods("sendDocument", ...(refusal === 3 ? ["sendMessage"] : []));
+    },
+  );
+
+  it("reports a missing oversized caption without losing the accepted photo", async () => {
+    let dispatch = 0;
+    await expect(
+      sendMessageTelegram("123", "x".repeat(1200), {
+        ...photoOptions(),
+        onPlatformSendDispatch: async () => {
+          if (++dispatch === 2) {
+            throw new PlatformMessageNotDispatchedError("not dispatched", {
+              cause: new Error("offline"),
+            });
+          }
+        },
+      }),
+    ).rejects.toMatchObject({
+      deliveryResult: { content: "", receipt: { parts: [{ kind: "media", index: 0 }] } },
+    });
+    expectMethods("sendPhoto");
+  });
+
   it.each(["observer", "abort", "revoked"] as const)(
     "keeps an accepted album receipt when the next batch is stopped by %s",
     async (failure) => {

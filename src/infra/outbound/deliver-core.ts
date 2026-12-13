@@ -5,9 +5,14 @@ import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { payloadRequiresDurablePayloadTransport } from "../../channels/message/capabilities.js";
 import { resolveReceiptSourceId } from "../../channels/message/receipt.js";
 import { renderPresentationForDelivery } from "../../channels/plugins/outbound/presentation-delivery.js";
+import { isChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { commitConfirmedVisibleMessage } from "../../sessions/confirmed-visible-message.js";
 import { getOrCreatePromise } from "../../shared/lazy-promise.js";
+import {
+  isRetryableDeliveryNotSentError,
+  resolveDeliveryNotSentRetryability,
+} from "../delivery-recovery.shared.js";
 import { diagnosticErrorCategory } from "../diagnostic-error-metadata.js";
 import {
   emitInternalDiagnosticEvent as emitDiagnosticEvent,
@@ -36,6 +41,7 @@ import {
   type OutboundPayloadDeliveryOutcome,
   type OutboundPayloadDeliverySuppressionReason,
 } from "./deliver-types.js";
+import { mediaResultsByOutcome, type MediaSendResult } from "./delivery-media-results.js";
 import {
   createDeliveryPlacementEvidenceRecorder,
   isConcreteDeliveryMessageId,
@@ -73,12 +79,23 @@ export async function deliverOutboundPayloadsCore(
   const abortSignal = params.abortSignal;
   const results: OutboundDeliveryResult[] = [];
   const reportedResults = new Map<number, string>();
+  let mediaPlacement: ReturnType<typeof createDeliveryPlacementEvidenceRecorder> | undefined;
   let payloadEvidence: {
     placement: ReturnType<typeof createDeliveryPlacementEvidenceRecorder>;
     suppressionReason?: "adapter_returned_no_send" | "adapter_returned_no_identity";
   } = { placement: createDeliveryPlacementEvidenceRecorder(channel) };
+  const observePartialReceipt = (
+    error: unknown,
+    recorder: ReturnType<typeof createDeliveryPlacementEvidenceRecorder>,
+  ) => {
+    const receipt = isChannelPartialDeliveryError(error) ? error.deliveryResult.receipt : undefined;
+    if (receipt) {
+      recorder.observe({ channel, messageId: receipt.primaryPlatformMessageId ?? "", receipt });
+    }
+  };
   const observeDeliveryResult = (delivery: OutboundDeliveryResult): boolean => {
     payloadEvidence.placement.observe(delivery);
+    mediaPlacement?.observe(delivery);
     if (resolveReceiptSourceId(delivery) !== undefined) {
       return true;
     }
@@ -353,6 +370,7 @@ export async function deliverOutboundPayloadsCore(
     // A rejected adapter has no final return; never match its progress or
     // suppression disposition to a later logical payload.
     reportedResults.clear();
+    mediaPlacement = undefined;
     payloadEvidence = { placement: createDeliveryPlacementEvidenceRecorder(channel) };
     const payloadIndex = preparedEntry.sourceIndex;
     activeSourceIndex = payloadIndex;
@@ -362,12 +380,29 @@ export async function deliverOutboundPayloadsCore(
     let effectivePayload: typeof payload | null | undefined;
     let payloadSummary = buildPayloadSummary(payload);
     const originalMediaCount = preparedEntry.preparedMediaCount;
+    let mediaResults: MediaSendResult[] | undefined;
+    let textOnly = false;
+    let caption: "missing" | "rejected" | undefined;
     let effectiveDeliveryKind: OutboundPayloadDeliveryKind | undefined;
     const recordPayloadOutcome = (outcome: OutboundPayloadDeliveryOutcome): void => {
       const recordedOutcome =
         effectiveDeliveryKind && outcome.status !== "suppressed"
           ? { ...outcome, deliveryKind: effectiveDeliveryKind }
           : outcome;
+      if (
+        mediaResults ||
+        textOnly ||
+        outcome.status === "failed" ||
+        (outcome.status === "suppressed" && outcome.reason === "adapter_returned_no_identity")
+      ) {
+        mediaResultsByOutcome.set(recordedOutcome, {
+          placement: payloadEvidence.placement.snapshot(preparedTarget.threadId),
+          media: mediaResults,
+          files: payloadSummary.mediaUrls,
+          textOnly,
+          caption,
+        });
+      }
       payloadOutcomes.push(recordedOutcome);
       params.onPayloadDeliveryOutcome?.(recordedOutcome);
     };
@@ -523,6 +558,7 @@ export async function deliverOutboundPayloadsCore(
             "Plugin outbound adapter does not implement sendMedia or sendFormattedMedia and no text fallback is available for media payload",
           );
         }
+        textOnly = true;
         await sendTextChunks(deliveryHandler, fallbackText, sendOverrides);
         deliveredPayload = { text: fallbackText };
         deliveredSummary = { ...payloadSummary, text: fallbackText, mediaUrls: [] };
@@ -537,16 +573,43 @@ export async function deliverOutboundPayloadsCore(
           consumeReplyTo: applyReplyToConsumption,
         });
         const sendMedia = deliveryHandler.sendFormattedMedia ?? deliveryHandler.sendMedia;
+        if (originalMediaCount === mediaUnits.length) {
+          mediaResults = [];
+        }
         for (const unit of mediaUnits) {
           throwIfAborted(abortSignal);
           const resultIndex = results.length;
-          const delivery = await sendMedia(
-            unit.caption ?? "",
-            unit.mediaUrl,
-            withPreparedTarget(unit.overrides),
-          );
+          mediaPlacement = mediaResults
+            ? createDeliveryPlacementEvidenceRecorder(channel)
+            : undefined;
+          let delivery: OutboundDeliveryResult;
+          try {
+            delivery = await sendMedia(
+              unit.caption ?? "",
+              unit.mediaUrl,
+              withPreparedTarget(unit.overrides),
+            );
+          } catch (error) {
+            if (mediaPlacement && mediaResults) {
+              observePartialReceipt(error, mediaPlacement);
+              if (
+                results.length === resultIndex &&
+                resolveDeliveryNotSentRetryability(error) === false
+              ) {
+                mediaResults.push("rejected");
+              } else if (results.length > resultIndex || !isRetryableDeliveryNotSentError(error)) {
+                mediaResults.push(mediaPlacement.snapshot(preparedTarget.threadId));
+              }
+            }
+            throw error;
+          }
           const recorded = await recordIdentifiedDeliveryResult(delivery);
           adoptSuccessfulResultsSince(resultIndex);
+          mediaResults?.push(
+            !recorded && delivery.outcome === "not_sent" && results.length === resultIndex
+              ? undefined
+              : mediaPlacement?.snapshot(preparedTarget.threadId),
+          );
           if (recorded) {
             mediaMessageIds.first ??= delivery.messageId;
             mediaMessageIds.last = delivery.messageId;
@@ -618,6 +681,39 @@ export async function deliverOutboundPayloadsCore(
       }
       const failedPayloadResults = results.slice(payloadResultStartIndex);
       adoptSuccessfulResultsSince(payloadResultStartIndex);
+      if (isChannelPartialDeliveryError(err) && payloadSummary.mediaUrls.length) {
+        observePartialReceipt(err, payloadEvidence.placement);
+        let failure = err.cause;
+        while (isChannelPartialDeliveryError(failure)) {
+          failure = failure.cause;
+        }
+        const permanent = resolveDeliveryNotSentRetryability(failure) === false;
+        if (permanent || isRetryableDeliveryNotSentError(failure)) {
+          const { receipt, mediaProgress, content } = err.deliveryResult;
+          if (content === "") {
+            caption = permanent ? "rejected" : "missing";
+          }
+          if (!mediaResults && mediaProgress && receipt?.parts.length) {
+            const { accepted, attempted } = mediaProgress;
+            if (
+              Number.isSafeInteger(accepted) &&
+              Number.isSafeInteger(attempted) &&
+              accepted > 0 &&
+              accepted <= attempted &&
+              attempted <= payloadSummary.mediaUrls.length &&
+              receipt.parts.every((part) => isConcreteDeliveryMessageId(part.platformMessageId))
+            ) {
+              if (permanent && accepted === attempted) {
+                caption = "rejected";
+              }
+              const placement = payloadEvidence.placement.snapshot(preparedTarget.threadId);
+              mediaResults = Array.from({ length: permanent ? attempted : accepted }, (_, index) =>
+                index < accepted ? placement : "rejected",
+              );
+            }
+          }
+        }
+      }
       if (effectivePayload && failedPayloadResults.length > 0) {
         await maybeNotifyAfterDeliveredPayload({
           handler: await getDeliveryHandler(buildPayloadSummary(effectivePayload).mediaUrls),
