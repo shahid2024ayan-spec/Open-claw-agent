@@ -11,11 +11,29 @@ extension OpenClawChatSQLiteTranscriptCache {
         messages: [OpenClawChatMessage],
         canonicalMessageIdempotencyKeys: Set<String>) async
     {
+        await self.storeCanonicalTranscript(
+            sessionKey: sessionKey,
+            agentID: agentID,
+            messages: messages,
+            canonicalMessageIdempotencyKeys: canonicalMessageIdempotencyKeys,
+            olderIDs: [],
+            provisionalIDs: [])
+    }
+
+    func storeCanonicalTranscript(
+        sessionKey: String,
+        agentID: String?,
+        messages: [OpenClawChatMessage],
+        canonicalMessageIdempotencyKeys: Set<String>,
+        olderIDs: Set<UUID>,
+        provisionalIDs: Set<UUID>) async
+    {
         self.observeCanonicalMessageIdempotencyKeys(canonicalMessageIdempotencyKeys)
         // Every local user echo uses the `<runId>:user` convention. Requiring
         // explicit gateway proof also rejects a canceled echo captured by an
         // overlapping history reconciliation before its state row was deleted.
-        let canonicalOnly = messages.filter { message in
+        let confirmed = messages.reversed().lazy.filter { message in
+            if olderIDs.contains(message.id) { return !provisionalIDs.contains(message.id) }
             guard message.role.lowercased() == "user",
                   let key = message.idempotencyKey,
                   key.hasSuffix(":user")
@@ -23,10 +41,17 @@ extension OpenClawChatSQLiteTranscriptCache {
             return canonicalMessageIdempotencyKeys.contains(key)
         }
         guard !self.isRetired else { return }
+        var canonicalOnly: [OpenClawChatMessage] = []
+        canonicalOnly.reserveCapacity(min(messages.count, Self.maxCachedMessagesPerSession))
+        for message in confirmed {
+            canonicalOnly.append(message)
+            if canonicalOnly.count == Self.maxCachedMessagesPerSession { break }
+        }
+        canonicalOnly.reverse()
         let normalizedAgentID = Self.normalizedAgentID(agentID)
         let gatewayID = self.gatewayID
         do {
-            try await self.databases.cacheQueue.write { db in
+            try await self.databases.cacheQueue.write { [canonicalOnly] db in
                 let encoder = Self.makeCacheEncoder()
                 let records = try Self.cacheableMessages(canonicalOnly).map { try Self.encodedTranscriptRecord(
                     $0,

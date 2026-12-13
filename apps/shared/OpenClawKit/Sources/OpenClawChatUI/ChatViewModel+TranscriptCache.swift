@@ -201,15 +201,30 @@ extension OpenClawChatViewModel {
         }
         // Chain writes so an older snapshot can never land after a newer one;
         // detached tasks alone give no ordering guarantee across awaits.
+        let olderIDs = self.olderHistoryMessageIDs
+        let provisionalIDs = self.provisionalOlderHistoryIDs
         let previous = pendingCacheWriteTask
         pendingCacheWriteTask = Task.detached {
             await previous?.value
             if let transcriptCache {
-                await transcriptCache.storeCanonicalTranscript(
+                let agentID = await Self.transcriptCacheAgentID(
                     sessionKey: session.key,
-                    agentID: Self.transcriptCacheAgentID(sessionKey: session.key, agentID: session.deliveryAgentID),
-                    messages: messages.map(\.retiringPrivateCommandDisplay),
-                    canonicalMessageIdempotencyKeys: canonicalMessageIdempotencyKeys)
+                    agentID: session.deliveryAgentID)
+                if let store = transcriptCache as? OpenClawChatSQLiteTranscriptCache {
+                    await store.storeCanonicalTranscript(
+                        sessionKey: session.key,
+                        agentID: agentID,
+                        messages: messages,
+                        canonicalMessageIdempotencyKeys: canonicalMessageIdempotencyKeys,
+                        olderIDs: olderIDs,
+                        provisionalIDs: provisionalIDs)
+                } else {
+                    await transcriptCache.storeCanonicalTranscript(
+                        sessionKey: session.key,
+                        agentID: agentID,
+                        messages: messages.map(\.retiringPrivateCommandDisplay),
+                        canonicalMessageIdempotencyKeys: canonicalMessageIdempotencyKeys)
+                }
             }
             if let outbox,
                let scope,
