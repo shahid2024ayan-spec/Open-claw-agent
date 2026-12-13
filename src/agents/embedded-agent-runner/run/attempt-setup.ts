@@ -53,6 +53,7 @@ import { convertToLlm } from "../../sessions/messages.js";
 import { setSessionToolResultSpill } from "../../sessions/session-tool-result-preparation.js";
 import type { SpillOwner } from "../../sessions/tools/private-temp-file.js";
 import { invalidateComputerFrameIfMissing } from "../../tools/computer-tool-shared.js";
+import { annotateWithheldPreToolTextMessages } from "../../withheld-pre-tool-text.js";
 import { resolveAttemptWorkspaceSandbox } from "../../workspace-sandbox.js";
 import { isCacheTtlEligibleProvider, readLastCacheTtlTimestamp } from "../cache-ttl.js";
 import { log } from "../logger.js";
@@ -484,7 +485,7 @@ export function installEmbeddedAttemptContextGuards(input: {
       messages: modelContext,
       imagesBlocked: settingsManager.getBlockImages(),
     });
-    return modelContext;
+    return annotateWithheldPreToolTextMessages(modelContext);
   };
 
   return {

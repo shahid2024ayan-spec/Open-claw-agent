@@ -552,6 +552,7 @@ export interface AssistantMessage {
     sourceMessageId?: string;
     /** @deprecated Ignored; omit this field. Retained until the next Plugin SDK major. */
     textPhaseRequiresTerminal?: true;
+    preToolTextWithheld?: true;
     /** Parsed once at the assistant write boundary; delivery resolves policy from these facts. */
     tts?: AssistantDeliveryTtsFacts;
   };

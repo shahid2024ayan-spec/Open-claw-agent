@@ -39,6 +39,7 @@ export type SubscribeEmbeddedAgentSessionParams = Pick<
   | "onReasoningEnd"
   | "onBlockReply"
   | "onBlockReplyFlush"
+  | "blockStreamingEnabled"
   | "blockReplyBreak"
   | "blockReplyChunking"
   | "onPartialReply"

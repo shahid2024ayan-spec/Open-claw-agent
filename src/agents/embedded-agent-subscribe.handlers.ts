@@ -2,6 +2,8 @@
  * Dispatches serialized embedded-agent subscription events to specific handlers.
  */
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
+import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
 import {
   type AgentAssistantSourceReceipt,
   bindAgentAssistantSource,
@@ -17,7 +19,11 @@ import {
   handleMessageStart,
   handleMessageEnd,
 } from "./embedded-agent-subscribe.handlers.messages.lifecycle.js";
-import { isSubscribeTranscriptOnlyOpenClawAssistantMessage } from "./embedded-agent-subscribe.handlers.messages.stream.js";
+import {
+  isSubscribeTranscriptOnlyOpenClawAssistantMessage,
+  shouldSuppressDeterministicApprovalOutput,
+  shouldSuppressSourceReplyOutput,
+} from "./embedded-agent-subscribe.handlers.messages.stream.js";
 import { handleMessageUpdate } from "./embedded-agent-subscribe.handlers.messages.update.js";
 import { handleToolExecutionEnd } from "./embedded-agent-subscribe.handlers.tools.completion.js";
 import { handleToolExecutionUpdate } from "./embedded-agent-subscribe.handlers.tools.progress.js";
@@ -25,11 +31,14 @@ import { handleToolExecutionStart } from "./embedded-agent-subscribe.handlers.to
 import type { EmbeddedAgentSubscribeContext } from "./embedded-agent-subscribe.handlers.types.js";
 import { recordEmbeddedToolTrajectoryEvent } from "./embedded-agent-subscribe.trajectory.js";
 import { prepareToolResult } from "./embedded-agent-tool-results.js";
+import { extractEmbeddedAssistantText } from "./embedded-agent-utils.js";
 import {
   createWidgetInputPreviewCapture,
   emitWidgetInputPreview,
 } from "./embedded-agent-widget-preview.js";
 import type { AgentSessionEvent } from "./sessions/index.js";
+import { extractToolCallsFromAssistant } from "./tool-call-id.js";
+import { resolveWithheldPreToolNotice } from "./withheld-pre-tool-text.js";
 
 /** Create the serialized event dispatcher for subscribed embedded-agent sessions. */
 export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscribeContext) {
@@ -99,12 +108,49 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
         );
       }
       bindAgentAssistantSource(evt.message, assistantSource);
-      if (evt.type === "message_end" && assistantReplyToId) {
-        // Native persistence follows synchronous emit, before queued handlers can settle.
-        evt.message.openclawDelivery = {
-          ...evt.message.openclawDelivery,
-          sourceMessageId: assistantReplyToId,
-        };
+      if (evt.type === "message_end") {
+        if (assistantReplyToId) {
+          evt.message.openclawDelivery = {
+            ...evt.message.openclawDelivery,
+            sourceMessageId: assistantReplyToId,
+          };
+        }
+        const preToolDelivered =
+          (ctx.params.blockStreamingEnabled !== false &&
+            Boolean(ctx.params.onBlockReply) &&
+            !ctx.state.deferBlockReplyDelivery) ||
+          ctx.state.visiblePreToolMessageStartIndex === ctx.state.assistantMessageStartIndex;
+        if (
+          !preToolDelivered &&
+          !ctx.params.suppressLiveStreamOutput &&
+          ctx.params.messageChannel !== "webchat" &&
+          evt.message.stopReason === "toolUse" &&
+          extractToolCallsFromAssistant(evt.message).length > 0 &&
+          !ctx.params.silentExpected &&
+          ctx.params.sourceReplyDeliveryMode !== "message_tool_only" &&
+          !shouldSuppressDeterministicApprovalOutput(ctx.state) &&
+          !shouldSuppressSourceReplyOutput(ctx, evt.message)
+        ) {
+          const parsed = parseReplyDirectives(extractEmbeddedAssistantText(evt.message));
+          const { mediaUrls } = resolveSendableOutboundReplyParts(parsed, { text: "" });
+          if (
+            mediaUrls.length === 0 &&
+            !parsed.audioAsVoice &&
+            !evt.message.openclawDelivery?.audioAsVoice &&
+            !evt.message.openclawDelivery?.mediaUrls?.length &&
+            resolveWithheldPreToolNotice(parsed.text)
+          ) {
+            if (ctx.params.onCommentaryText) {
+              ctx.state.pendingPreToolWithheld = evt.message;
+            } else {
+              evt.message.openclawDelivery = {
+                ...evt.message.openclawDelivery,
+                preToolTextWithheld: true,
+              };
+              ctx.state.lastWithheldPreToolAssistant = evt.message;
+            }
+          }
+        }
       }
     }
     // Model facts advance before persistence, independently of queued reply delivery.

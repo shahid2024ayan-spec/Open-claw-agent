@@ -1,5 +1,6 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import { settleProgressVisibilityCallbackResult } from "../channels/progress-visibility.js";
 import {
   emitAgentActivityEvent,
   projectAgentToolActivity,
@@ -204,6 +205,22 @@ function readPreToolCommentary(message: AssistantTextSource | undefined): string
   return phased ? "" : extractAssistantVisibleText({ ...message, content });
 }
 
+function markPendingPreToolWithheld(ctx: ToolHandlerContext, messageIndex: number): void {
+  const pending = ctx.state.pendingPreToolWithheld;
+  if (!pending || (ctx.state.lastAssistant && pending !== ctx.state.lastAssistant)) {
+    return;
+  }
+  ctx.state.pendingPreToolWithheld = undefined;
+  if (ctx.state.visiblePreToolMessageStartIndex === messageIndex) {
+    return;
+  }
+  pending.openclawDelivery = {
+    ...pending.openclawDelivery,
+    preToolTextWithheld: true,
+  };
+  ctx.state.lastWithheldPreToolAssistant = pending;
+}
+
 function emitPreToolCommentary(ctx: ToolHandlerContext): void {
   const onCommentaryText = ctx.params.onCommentaryText;
   const messageIndex = ctx.state.assistantMessageStartIndex;
@@ -218,13 +235,36 @@ function emitPreToolCommentary(ctx: ToolHandlerContext): void {
   ctx.state.commentaryMessageStartIndex = messageIndex;
   const text = readPreToolCommentary(ctx.state.lastAssistant);
   if (!text) {
+    ctx.state.pendingPreToolWithheld = undefined;
     return;
   }
   runBestEffortCallback({
     label: "pre-tool commentary",
     log: ctx.log,
-    callback: () =>
-      onCommentaryText({ itemId: `commentary-${ctx.params.runId}-${messageIndex}`, text }),
+    callback: () => {
+      const result = onCommentaryText({
+        itemId: `commentary-${ctx.params.runId}-${messageIndex}`,
+        text,
+      });
+      if (isPromiseLike(result)) {
+        return settleProgressVisibilityCallbackResult(result).then((observed) => {
+          if (observed.visible) {
+            ctx.state.markPreToolTextVisible(messageIndex, ctx.state.lastAssistant);
+          } else {
+            markPendingPreToolWithheld(ctx, messageIndex);
+          }
+        });
+      }
+      if (result !== false) {
+        ctx.state.markPreToolTextVisible(messageIndex, ctx.state.lastAssistant);
+      } else {
+        markPendingPreToolWithheld(ctx, messageIndex);
+      }
+      return result;
+    },
+    onError: () => {
+      markPendingPreToolWithheld(ctx, messageIndex);
+    },
   });
 }
 
@@ -412,6 +452,8 @@ export function handleToolExecutionStart(
     // Commentary precedes the tool line it introduces.
     if (!hideFromChannelProgress && evt.lifecycleProvenance !== "nested") {
       emitPreToolCommentary(ctx);
+    } else if (evt.lifecycleProvenance !== "nested") {
+      markPendingPreToolWithheld(ctx, ctx.state.assistantMessageStartIndex);
     }
     emitTrackedItemEvent(ctx, itemData);
     const createStartEvent = () => ({
