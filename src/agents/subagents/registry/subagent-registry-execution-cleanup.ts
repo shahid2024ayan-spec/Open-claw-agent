@@ -179,6 +179,12 @@ function getEndedSubagentTaskScopes(childSessionKey: string, childAgentId?: stri
   const recheckBindingForHiddenReceipt = runs.some(
     (run) => run.followupReceipt === true && run.hiddenFollowup === true,
   );
+  let latestRun = runs[0];
+  for (const run of runs) {
+    if ((run.execution.endedAt ?? 0) > (latestRun.execution.endedAt ?? 0)) {
+      latestRun = run;
+    }
+  }
   return {
     scopes: new Set(
       runs.flatMap((run) => [
@@ -189,6 +195,7 @@ function getEndedSubagentTaskScopes(childSessionKey: string, childAgentId?: stri
     endedAt: Math.max(...runs.map((run) => run.execution.endedAt ?? 0)),
     needsVisibilityCheck,
     recheckBindingForHiddenReceipt,
+    executionKey: getSubagentRunRuntimeKey(latestRun),
   };
 }
 
@@ -200,6 +207,21 @@ async function isEndedSubagentTaskVisible(
     return true;
   }
   return isSubagentChildVisible(childSessionKey, childAgentId);
+}
+
+const endedTaskVisibilityDecisions = new WeakMap<object, Promise<boolean | undefined>>();
+
+function decideEndedTaskVisibility(
+  childSessionKey: string,
+  childAgentId: string | undefined,
+  executionKey: object,
+): Promise<boolean | undefined> {
+  let decision = endedTaskVisibilityDecisions.get(executionKey);
+  if (!decision) {
+    decision = isEndedSubagentTaskVisible(childSessionKey, childAgentId);
+    endedTaskVisibilityDecisions.set(executionKey, decision);
+  }
+  return decision;
 }
 
 /**
@@ -223,7 +245,11 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
     }
     void runWithGatewayDetachedWorkContinuation(async () => {
       if (ended.needsVisibilityCheck || ended.recheckBindingForHiddenReceipt) {
-        const visible = await isEndedSubagentTaskVisible(childSessionKey, childAgentId);
+        const visible = await decideEndedTaskVisibility(
+          childSessionKey,
+          childAgentId,
+          ended.executionKey,
+        );
         if (ended.needsVisibilityCheck ? visible !== false : visible === true) {
           return;
         }
@@ -252,7 +278,11 @@ export async function describeEndedSubagentCommands(
     return undefined;
   }
   if (ended.needsVisibilityCheck || ended.recheckBindingForHiddenReceipt) {
-    const visible = await isEndedSubagentTaskVisible(childSessionKey, childAgentId);
+    const visible = await decideEndedTaskVisibility(
+      childSessionKey,
+      childAgentId,
+      ended.executionKey,
+    );
     if (ended.needsVisibilityCheck ? visible !== false : visible === true) {
       return undefined;
     }

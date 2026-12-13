@@ -16,6 +16,7 @@ import { AGENT_RUN_TERMINAL_RETRY_GRACE_MS } from "../../agent-run-terminal-outc
 import { getSession, listRunningSessions } from "../../bash-process-registry.js";
 import { createExecTool } from "../../bash-tools.exec-run.js";
 import { killAllControlledSubagentRuns } from "./subagent-control-kill.js";
+import { describeEndedSubagentCommands } from "./subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.js";
@@ -270,6 +271,13 @@ it.each<EndCause>([
       } else {
         expect(pids.filter(isPidAlive)).toEqual([]);
         expect(liveInScope(childKey)).toEqual([]);
+      }
+      if (binding === "independent") {
+        expect(await describeEndedSubagentCommands(childKey, "main")).toBeUndefined();
+        expect(mocks.bindings).toHaveBeenCalledTimes(1);
+      } else if (binding === "spawn-owned" || binding === "fault") {
+        expect(await describeEndedSubagentCommands(childKey, "main")).toBeDefined();
+        expect(mocks.bindings).toHaveBeenCalledTimes(1);
       }
     } finally {
       for (const pid of pids) {
