@@ -21,16 +21,19 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { pluginDetailLocation } from "../plugins/detail-tabs.ts";
 import { cloneChatAttachmentsForIndependentOwner } from "./attachment-payload-store.ts";
+import { readFailedReply } from "./chat-failed-reply-loader.ts";
 import { isExpiredIncognitoSession, setChatError } from "./chat-history-state.ts";
 import { createChatModelSetupBanner } from "./chat-model-setup.ts";
 import { resolveChatPaneParentSession } from "./chat-pane-header-identity.ts";
 import { ChatPaneRetainedPresentation } from "./chat-pane-retained-presentation.ts";
-import { createChatPaneRunRecoveryActions } from "./chat-pane-state.ts";
+import type { createChatPaneRunRecoveryActions } from "./chat-pane-run-recovery.ts";
+import type { ChatPageHost } from "./chat-state-host.ts";
 import {
   canCreateChatSession,
   resolveChatAgentId,
   selectedChatSessionRow,
 } from "./chat-state-route.ts";
+import { dismissChatRunError } from "./run-lifecycle.ts";
 
 registerSessionNavigationEnglish();
 
@@ -227,15 +230,43 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
     return params.onModelSetup ? createChatModelSetupBanner(params.onModelSetup) : undefined;
   }
 
-  /** Failure recovery for the visible run; "Start a new session" uses this owner's creation path. */
+  /** General recovery opens a fresh composer; harness updates keep their existing creation path. */
   protected runRecoveryActions(
-    state: Parameters<typeof createChatPaneRunRecoveryActions>[0],
-    options: Omit<Parameters<typeof createChatPaneRunRecoveryActions>[1], "onStartNewSession">,
+    state: ChatPageHost,
+    options: Omit<
+      Parameters<typeof createChatPaneRunRecoveryActions>[1],
+      "onStartNewSession" | "runFailureModelsLink"
+    > & { modelSettingsAgentId?: string },
   ) {
-    return createChatPaneRunRecoveryActions(state, {
-      ...options,
-      onStartNewSession: (summary) => this.createSession(summary),
-    });
+    const dismiss = {
+      onDismissRunError: state.chatRunError ? () => dismissChatRunError(state) : undefined,
+    };
+    const recovery = options.latestFailedRunId() ? readFailedReply() : undefined;
+    if (!recovery) {
+      return dismiss;
+    }
+    const { modelSettingsAgentId } = options;
+    return {
+      ...dismiss,
+      ...recovery.createChatPaneRunRecoveryActions(state, {
+        ...options,
+        runFailureModelsLink: modelSettingsAgentId
+          ? (provider) =>
+              recovery.readModelProviderSettingsLink(
+                this.context,
+                modelSettingsAgentId,
+                provider,
+                state.modelAuthStatusResult,
+              )
+          : undefined,
+        onStartNewSession:
+          options.canSend &&
+          !this.sessionCreation.creatingIncognito &&
+          !this.sessionCreation.creatingHarnessUpdate
+            ? recovery.readRunFailureNewSessionAction(state, this.context, this.createSession)
+            : undefined,
+      }),
+    };
   }
 
   protected readonly createSession = async (harnessUpdateSummary?: string): Promise<boolean> => {
