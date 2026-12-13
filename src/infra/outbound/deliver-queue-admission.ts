@@ -51,6 +51,7 @@ export function restoreQueuedDeliveryCustody(
     effectiveReplyToId: _effectiveReplyToId,
     recoveryState: _recoveryState,
     maxRetries: _maxRetries,
+    countOfflineAttempts: _countOfflineAttempts,
     legacyUnknownSendReconciliation: _legacyUnknownSendReconciliation,
     legacyPreparedContentUnavailable: _legacyPreparedContentUnavailable,
     ...custody
@@ -85,6 +86,7 @@ export async function stageAndEnqueueOutboundDelivery(
   options?: {
     getStablePreparation?: () => Promise<StableDeliveryPreparation>;
     claimForLiveDelivery?: boolean;
+    countOfflineAttempts?: true;
   },
 ): Promise<{ id: string; created: boolean; producerClaimId?: string } | null> {
   const { channel, to } = params;
@@ -171,6 +173,7 @@ export async function stageAndEnqueueOutboundDelivery(
       completionRetention: params.completionRetention,
       cronRunReceipt: params.cronRunReceipt,
       maxRetries: params.maxRetries,
+      countOfflineAttempts: options?.countOfflineAttempts,
       deliveryCompletion: params.deliveryCompletion,
     };
     if (params.deliveryIntentId) {
