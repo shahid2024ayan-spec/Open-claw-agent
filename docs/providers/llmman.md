@@ -164,6 +164,8 @@ With a saved key (**Add provider**, or `LLMMAN_API_KEY` in the Gateway environme
 
 If discovery fails, OpenClaw keeps the last successful model list and reports that llmman is unavailable. A rejected key appears as an authentication problem. A successful empty response clears the discovered models.
 
+When you save a key before any model is pulled, the key is kept and the check reports that the server has no model yet. Pull one from the **Pull a model** section in **Settings > Models**, or run `llmman pull <model>`, then use **Test access**. A key the server rejects is reported as rejected, not as an unavailable server.
+
 | Behavior     | Detail                                                                                                                                                                   |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Model ids    | Short (`qwen3.8`, `qwen3.5:9b`), Hugging Face (`unsloth/Qwen3.5-0.8B-GGUF`), or fully qualified (`docker.io/ai/qwen3.8:latest`) all work                                 |

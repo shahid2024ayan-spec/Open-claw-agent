@@ -317,7 +317,7 @@ async function activateCandidate(
     disposition: "rejected-before-promotion" as const,
   });
   if ("error" in staged) {
-    return failure({ ok: false, status: "unavailable", error: staged.error });
+    return failure({ ok: false, status: staged.status ?? "unavailable", error: staged.error });
   }
   await using cache = createPluginCache();
   const prepared = await prepareSetupNativeRuntimeConsent(ctx, staged, cache);
@@ -329,7 +329,7 @@ async function activateCandidate(
   }
   return await withPreparedSetupCredentialAccess(
     ctx,
-    staged,
+    staged.config,
     staged.authProfileId,
     verify,
     failure,

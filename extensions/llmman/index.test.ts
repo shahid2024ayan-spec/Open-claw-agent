@@ -296,3 +296,13 @@ it("distinguishes failed refreshes from successful empty listings and recovers",
 it("stays off without a credential", async () => {
   await expect(catalog({}, undefined)).resolves.toBeNull();
 });
+
+it("marks a listed embedding model as unlikely chat so setup skips it", async () => {
+  const server = await stub(["docker.io/ai/nomic-embed-text:latest", "qwen3.8"]);
+  const result = await catalog(wildcardConfig(server.baseUrl), "llmman-local");
+  const models = result && "provider" in result ? result.provider.models : [];
+  expect(models.map((model) => [model.id, model.inference?.chatEvidence === "unlikely"])).toEqual([
+    ["docker.io/ai/nomic-embed-text:latest", true],
+    ["qwen3.8", false],
+  ]);
+});

@@ -524,7 +524,7 @@ export type StagedCandidate = {
   config: OpenClawConfig;
   pendingPluginInstalls?: Record<string, PluginInstallRecord>;
 };
-export type StageFailure = { error: string };
+export type StageFailure = { error: string; status?: SetupInferenceFailureStatus };
 export type SaveSetupCredentialParams = {
   profile: ProviderAuthResult["profiles"][number];
   config: OpenClawConfig;

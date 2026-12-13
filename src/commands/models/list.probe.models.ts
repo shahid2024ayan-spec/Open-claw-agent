@@ -1,9 +1,10 @@
 import type { AuthProfileCredential } from "../../agents/auth-profiles/types.js";
 import { resolveProviderModelAuthPolicy } from "../../agents/model-auth-policy.js";
-import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
+import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import { normalizeProviderId, parseModelRef } from "../../agents/model-selection.js";
 import {
   type LoadPreparedModelCatalogParams,
+  loadPreparedModelCatalogSnapshot,
   readPreparedModelCatalog,
 } from "../../agents/prepared-model-catalog.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -33,6 +34,19 @@ export async function loadProbeModelCatalog(
         providerDiscoveryProviderIds,
       })
     : [];
+}
+
+/** Same scoped read as the probe, keeping the provider outcomes that explain an empty result. */
+export function loadProbeModelCatalogSnapshot(
+  scope: Pick<LoadPreparedModelCatalogParams, "config" | "agentId" | "agentDir" | "workspaceDir">,
+  providerDiscoveryProviderIds: string[],
+): Promise<ModelCatalogSnapshot> {
+  return loadPreparedModelCatalogSnapshot({
+    ...scope,
+    readOnly: true,
+    scopedLiveProviderDiscovery: true,
+    providerDiscoveryProviderIds,
+  });
 }
 
 function probePriority(provider: string, modelId: string): number {
