@@ -1,23 +1,26 @@
 import { isDeepStrictEqual } from "node:util";
 import type { createHeadlessDeadlineScope } from "../agents/code-mode-headless.js";
+import { intersectParticipationCeilings } from "../agents/participation-ceiling.js";
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import type { CronCompletionDeliveryFence } from "../cron/delivery-attempt-fence.js";
 import { isCronScriptClonerSource } from "../cron/human-owner.js";
 import { CronOperatorSourceError } from "../cron/operator-source-error.js";
-import { resolveCronOperatorExecutionRevision } from "../cron/service/jobs-tool-policy.js";
+import {
+  cronJobControlInputsEqual,
+  resolveCronOperatorExecutionRevision,
+} from "../cron/service/jobs-tool-policy.js";
 import { isCronOperatorSourceParent } from "../cron/session-target.js";
-import type { CronJobPatch, CronStoredJob } from "../cron/types.js";
+import type { CronStoredJob } from "../cron/types.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
-import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import {
   operatorScopeSatisfied,
   intersectOperatorScopes,
 } from "../shared/operator-scope-compat.js";
 import { isSameOpenClawIdTunnelPrincipal } from "./openclaw-id/tunnel-principal.js";
-import { operatorRefusalText } from "./operator-refusal.js";
+import { operatorRefusalText, operatorRefusalTypeError } from "./operator-refusal.js";
 import {
   hasAutomationAdminDelegation,
   decodeGatewayOperatorRecoverySource,
@@ -176,6 +179,7 @@ export async function restoreCronScriptOperatorSource(
 
 type CronSourceCapture = {
   operatorSource?: RestartRecoveryOperatorSource;
+  sourceConversation?: CronStoredJob["sourceConversation"];
   assertOperatorSourceCurrent?: () => void;
   disposeOperatorSource?: () => void;
 };
@@ -183,44 +187,45 @@ type CronSourceCapture = {
 /** Timing controls retain the task's requester; they never promote its code to the editing admin. */
 export function retainCronControlSource<T extends CronSourceCapture>(params: {
   job: CronStoredJob;
-  patch: CronJobPatch;
+  nextJob: CronStoredJob;
   capture: T;
   context: GatewayRequestContext;
 }): T & Pick<CronSourceCapture, "assertOperatorSourceCurrent"> {
   const previous = params.job.operatorSource;
   const fresh = params.capture.operatorSource;
-  if (!previous) {
-    return params.capture;
-  }
-  const processDefinition =
-    params.patch.schedule !== undefined &&
-    (params.job.schedule.kind === "stream" ||
-      params.patch.schedule.kind === "stream" ||
-      ((params.job.schedule.kind === "on-exit" || params.patch.schedule.kind === "on-exit") &&
-        !isDeepStrictEqual(params.job.schedule, params.patch.schedule)));
-  // Script copies reach fresh capture only for effective executable changes.
-  const controlOnly =
-    !params.job.requiresOperatorSource &&
-    !processDefinition &&
-    Object.keys(params.patch).every((key) =>
-      ["schedule", "enabled", "description", "displayName"].includes(key),
-    );
-  const participantControl = controlOnly && previous.source.snapshot.participationCeiling;
   if (
-    !participantControl &&
-    (!fresh ||
-      (previous.source.kind !== "gateway" && !previous.source.snapshot.openclawIdPrincipal))
+    !previous ||
+    (params.job.ownerTransferPending &&
+      fresh?.kind === "gateway" &&
+      fresh.snapshot.profileId === params.job.ownerProfileId)
   ) {
     return params.capture;
   }
-  const sameRequester =
-    !participantControl && previous.source.snapshot.profileId === fresh?.snapshot.profileId;
+  const controlOnly = cronJobControlInputsEqual(params.job, params.nextJob);
+  if (
+    controlOnly &&
+    params.job.requiresOperatorSource &&
+    fresh &&
+    !isCronScriptClonerSource(params.nextJob, fresh)
+  ) {
+    return params.capture;
+  }
+  if (
+    !controlOnly &&
+    previous.source.kind !== "gateway" &&
+    (!fresh || !previous.source.snapshot.openclawIdPrincipal)
+  ) {
+    return params.capture;
+  }
+  const sameRequester = previous.source.snapshot.profileId === fresh?.snapshot.profileId;
   // Devices share their account's profile, so only the exact device listing that holds the
   // grant may refresh it; another device or a reapproval of the same one keeps the original.
-  const sameDevice = isSameOpenClawIdTunnelPrincipal(
-    previous.source.snapshot.openclawIdPrincipal,
-    fresh?.snapshot.openclawIdPrincipal,
-  );
+  const sameDevice =
+    isDeepStrictEqual(previous.source.snapshot.device, fresh?.snapshot.device) &&
+    isSameOpenClawIdTunnelPrincipal(
+      previous.source.snapshot.openclawIdPrincipal,
+      fresh?.snapshot.openclawIdPrincipal,
+    );
   if (sameRequester && !controlOnly) {
     // Changing what runs authorizes the new task under the editing device, as recreating it would.
     return params.capture;
@@ -228,12 +233,17 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   if (fresh && sameRequester && sameDevice) {
     // A fresh connection may have broader invocation scopes; a timing edit does not grant them.
     const scopes = intersectOperatorScopes(fresh.snapshot.scopes, previous.source.snapshot.scopes);
+    const participationCeiling = intersectParticipationCeilings(
+      previous.source.snapshot.participationCeiling,
+      fresh.snapshot.participationCeiling,
+    );
     return {
       ...params.capture,
-      operatorSource: freezeJsonSnapshot({
+      operatorSource: decodeGatewayOperatorRecoverySource({
         ...fresh,
         snapshot: {
           ...fresh.snapshot,
+          ...(participationCeiling ? { version: 2, participationCeiling } : {}),
           scopes,
           modelPolicy: previous.source.snapshot.modelPolicy,
           localOperator: previous.source.snapshot.localOperator && fresh.snapshot.localOperator,
@@ -261,6 +271,9 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
     };
   }
   if (!controlOnly) {
+    if (!fresh) {
+      throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
+    }
     throw new TypeError(
       "Changing this automation's execution requires its original requester or explicit ownership reauthorization.",
     );
@@ -269,6 +282,7 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   return {
     ...params.capture,
     operatorSource: previous.source,
+    sourceConversation: params.job.sourceConversation,
     assertOperatorSourceCurrent: () => {
       if (!isDeepStrictEqual(params.context.cron.getJob(params.job.id)?.operatorSource, previous)) {
         throw new Error("The automation's original source changed during the control edit.");

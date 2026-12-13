@@ -14,6 +14,10 @@ const enCron = {
     linkUnavailable: "Couldn’t open this automation. Reload this page to try again.",
     missingConfigRevision:
       "This automation is missing its configuration revision. Refresh and try again.",
+    resumeSignInRequired:
+      "The automation remains paused because its sign-in cannot be confirmed. Use the original device connection and authorizing account, then choose Edit. On a replacement or reconnected device, review and change what runs before saving to authorize it again.",
+    editSignInRequired:
+      "The automation was not changed because its sign-in cannot be confirmed. Use the original device connection and authorizing account, then choose Edit. On a replacement or reconnected device, review and change what runs before saving to authorize it again.",
     changedOnGateway:
       "This automation changed before you could pause or resume it. Review the latest settings before trying again.",
     changedOnGatewayLoadFailed:
