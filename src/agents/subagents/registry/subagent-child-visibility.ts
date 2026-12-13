@@ -19,7 +19,7 @@ export async function isSubagentChildVisible(
     if (
       runs.length > 0 &&
       runs.every((run) => run.spawnMode !== "session" || run.hiddenFollowup === true) &&
-      activeBindings.every((binding) => binding.metadata?.boundBy === "system")
+      activeBindings.every((binding) => binding.metadata?.spawnOwned === true)
     ) {
       return false;
     }

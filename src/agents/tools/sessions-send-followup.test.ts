@@ -322,7 +322,7 @@ describe("followup retained session authorization", () => {
       hidden: true,
     },
     {
-      name: "retained run-mode child with an independently installed binding",
+      name: "retained run-mode child with an independent binding carrying the default system actor",
       prior: "run",
       bound: true,
       dashboard: false,
@@ -351,7 +351,10 @@ describe("followup retained session authorization", () => {
                 ? { status: "ended" }
                 : {
                     status: "active",
-                    metadata: { boundBy: independentBinding ? "user-1" : "system" },
+                    targetKind: "subagent",
+                    metadata: independentBinding
+                      ? { boundBy: "system" }
+                      : { boundBy: "system", spawnOwned: true },
                   },
             ]
           : [],
