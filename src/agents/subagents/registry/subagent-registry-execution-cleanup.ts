@@ -207,17 +207,24 @@ async function isEndedSubagentTaskVisible(
   return isSubagentChildVisible(childSessionKey, childAgentId);
 }
 
-const endedTaskVisibilityDecisions = new WeakMap<object, Promise<boolean | undefined>>();
+const endedTaskCleanupDecisions = new WeakMap<object, Promise<boolean>>();
 
-function decideEndedTaskVisibility(
+function decideEndedTaskCleanup(
   childSessionKey: string,
   childAgentId: string | undefined,
+  ended: { needsVisibilityCheck: boolean; recheckBindingForHiddenReceipt: boolean },
   executionKey: object,
-): Promise<boolean | undefined> {
-  let decision = endedTaskVisibilityDecisions.get(executionKey);
+): Promise<boolean> {
+  let decision = endedTaskCleanupDecisions.get(executionKey);
   if (!decision) {
-    decision = isEndedSubagentTaskVisible(childSessionKey, childAgentId);
-    endedTaskVisibilityDecisions.set(executionKey, decision);
+    decision = (async () => {
+      if (!ended.needsVisibilityCheck && !ended.recheckBindingForHiddenReceipt) {
+        return true;
+      }
+      const visible = await isEndedSubagentTaskVisible(childSessionKey, childAgentId);
+      return ended.needsVisibilityCheck ? visible === false : visible !== true;
+    })();
+    endedTaskCleanupDecisions.set(executionKey, decision);
   }
   return decision;
 }
@@ -242,15 +249,10 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
       continue;
     }
     void runWithGatewayDetachedWorkContinuation(async () => {
-      if (ended.needsVisibilityCheck || ended.recheckBindingForHiddenReceipt) {
-        const visible = await decideEndedTaskVisibility(
-          childSessionKey,
-          childAgentId,
-          ended.executionKey,
-        );
-        if (ended.needsVisibilityCheck ? visible !== false : visible === true) {
-          return;
-        }
+      if (
+        !(await decideEndedTaskCleanup(childSessionKey, childAgentId, ended, ended.executionKey))
+      ) {
+        return;
       }
       await stopSessionExecProcesses(
         ended.scopes,
@@ -275,15 +277,8 @@ export async function describeEndedSubagentCommands(
   if (!ended) {
     return undefined;
   }
-  if (ended.needsVisibilityCheck || ended.recheckBindingForHiddenReceipt) {
-    const visible = await decideEndedTaskVisibility(
-      childSessionKey,
-      childAgentId,
-      ended.executionKey,
-    );
-    if (ended.needsVisibilityCheck ? visible !== false : visible === true) {
-      return undefined;
-    }
+  if (!(await decideEndedTaskCleanup(childSessionKey, childAgentId, ended, ended.executionKey))) {
+    return undefined;
   }
   return describeEndedTaskCommands(ended.scopes, ended.endedAt);
 }
