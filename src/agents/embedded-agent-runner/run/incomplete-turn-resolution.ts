@@ -72,6 +72,11 @@ export function resolveIncompleteTurnPayloadText(params: {
   hadPotentialSideEffects?: boolean;
   hasIntentionalTerminalCompletion?: boolean;
   terminalFailure?: TerminalFailureContext;
+  /**
+   * The host has no separate publisher for tool-failure warnings, so an unanswered
+   * tool failure needs this turn's missing-reply notice instead of deferring to one.
+   */
+  withoutToolFailureWarning?: true;
   attempt: IncompleteTurnAttempt;
 }): string | null {
   // A generated warning reports a failed tool; it is not the answer that consumes
@@ -135,7 +140,7 @@ export function resolveIncompleteTurnPayloadText(params: {
     params.attempt.didSendDeterministicApprovalPrompt ||
     assistantState.silent ||
     (toolFailurePayload && hasTerminalOutput) ||
-    (params.attempt.lastToolError && !toolFailurePayload) ||
+    (params.attempt.lastToolError && !toolFailurePayload && !params.withoutToolFailureWarning) ||
     params.hasIntentionalTerminalCompletion ||
     params.attempt.hasToolMediaBlockReply ||
     resolveSourceReplyDelivery(completionAttempt) !== "missing" ||

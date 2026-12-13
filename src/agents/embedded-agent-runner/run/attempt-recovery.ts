@@ -1,5 +1,4 @@
 import { isResponsesOutputLimitToolCallError } from "@openclaw/ai/diagnostics";
-import { isContextOverflow } from "@openclaw/ai/internal/runtime";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { emitDiagnosticsTimelineEvent } from "../../../infra/diagnostics-timeline.js";
@@ -28,7 +27,7 @@ import { isEmbeddedRunReplaySafe } from "../transcript-conflict.js";
 import type { EmbeddedAgentRunResult, TraceAttempt } from "../types.js";
 import type { createUsageAccumulator } from "../usage-accumulator.js";
 import type { NormalizedEmbeddedRunAttempt } from "./attempt-normalization.js";
-import { hasAsyncActivity, isCurrentAttemptReplaySafe } from "./attempt-terminal-evidence.js";
+import { isCurrentAttemptReplaySafe } from "./attempt-terminal-evidence.js";
 import { buildEmbeddedRunBlockedResult } from "./blocked-run-result.js";
 import { resolveCodexAppServerRecoveryRetry } from "./codex-app-server-recovery.js";
 import { resolveCompactionLiveModelSelection } from "./compaction-live-model-selection.js";
@@ -41,8 +40,11 @@ import type { PreparedEmbeddedRunInput } from "./execution-context.js";
 import type { createEmbeddedRunFailoverRetryController } from "./failover-retry-controller.js";
 import { buildErrorAgentMeta } from "./helpers.js";
 import {
+  canContinueSettledTranscript,
+  isEmptyLengthStop,
   needsReplyAfterFailedModelStep,
   resolveSettledToolBatchEvidence,
+  settledToolsAllowContinuation,
 } from "./incomplete-turn-recovery.js";
 import {
   compactForEngineRequest,
@@ -185,20 +187,12 @@ export async function recoverEmbeddedRunAttempt(input: {
       { config: params.config },
     );
   };
-  const asyncActivity = hasAsyncActivity(attempt.toolMetas);
-  const toolsAllowContinuation =
-    !settledEvidence.intentionalTermination &&
-    !asyncActivity &&
-    !attempt.didSendDeterministicApprovalPrompt;
+  const toolsAllowContinuation = settledToolsAllowContinuation(attempt, settledEvidence);
   // Embedded settings disable session retries; this owner must resume output limits.
   const recoveryAssistant = currentAttemptCompletedAssistant ?? attemptAssistant;
   // A bodyless length stop can interrupt unfinished work after a tool returned.
   // Resume its transcript before considering the terminal, tool-free finalizer.
-  const emptyLengthStop =
-    recoveryAssistant?.stopReason === "length" &&
-    recoveryAssistant.content.length === 0 &&
-    !isContextOverflow(recoveryAssistant, runtime.contextTokenBudget) &&
-    !attempt.lastToolError;
+  const emptyLengthStop = isEmptyLengthStop(recoveryAssistant, runtime.contextTokenBudget, attempt);
   const emptyLengthNeedsContinuation =
     emptyLengthStop && (await needsReplyAfterFailedModelStep(attempt, params.resolveReplyDelivery));
   if (emptyLengthStop) {
@@ -215,9 +209,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     !runtime.pluginHarnessOwnsTransport &&
     !terminalInterrupted &&
     !promptError &&
-    (currentAttemptReplaySafe || settledEvidence.allToolsProvenSettled) &&
-    attempt.itemLifecycle.activeCount === 0 &&
-    toolsAllowContinuation;
+    canContinueSettledTranscript(attempt, settledEvidence);
   // A model idle timeout after settled tools can resume their recorded results.
   // Side effects still forbid replaying the original prompt or switching models.
   const canContinueSettledIdleTimeout =
