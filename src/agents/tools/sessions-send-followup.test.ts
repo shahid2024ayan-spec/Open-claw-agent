@@ -282,7 +282,7 @@ describe("followup retained session authorization", () => {
       bound: false,
       dashboard: false,
       inactiveBinding: false,
-      expected: "run",
+      hidden: true,
     },
     {
       name: "hidden child with a pre-fix session receipt",
@@ -290,7 +290,7 @@ describe("followup retained session authorization", () => {
       bound: false,
       dashboard: false,
       inactiveBinding: false,
-      expected: "run",
+      hidden: true,
     },
     {
       name: "thread-bound child whose session row was swept",
@@ -298,7 +298,7 @@ describe("followup retained session authorization", () => {
       bound: true,
       dashboard: false,
       inactiveBinding: false,
-      expected: "session",
+      hidden: false,
     },
     {
       name: "visible dashboard child",
@@ -306,7 +306,7 @@ describe("followup retained session authorization", () => {
       bound: false,
       dashboard: true,
       inactiveBinding: false,
-      expected: "session",
+      hidden: false,
     },
     {
       name: "child with only an inactive binding",
@@ -314,11 +314,11 @@ describe("followup retained session authorization", () => {
       bound: false,
       dashboard: false,
       inactiveBinding: true,
-      expected: "run",
+      hidden: true,
     },
   ] as const)(
-    "registers a $expected follow-up receipt for a $name",
-    async ({ prior, bound, dashboard, expected, inactiveBinding }) => {
+    "registers a session-mode follow-up receipt with hidden=$hidden for a $name",
+    async ({ prior, bound, dashboard, hidden, inactiveBinding }) => {
       await resetSubagentRegistryForTests({ persist: false });
       const childKey = dashboard ? "agent:main:dashboard:child" : input.targetSessionKey;
       mocks.bindings.mockResolvedValue(
@@ -407,8 +407,9 @@ describe("followup retained session authorization", () => {
         expect(mocks.registerSubagentRun).toHaveBeenCalledWith(
           expect.objectContaining({
             runId: input.runId,
-            spawnMode: expected,
+            spawnMode: "session",
             followupReceipt: true,
+            hiddenFollowup: hidden ? true : undefined,
           }),
           expect.anything(),
         );

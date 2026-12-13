@@ -208,8 +208,6 @@ export async function dispatchSessionsSendFollowup(
             childSessionKey,
             params.sessionStoreTarget.agentId,
           );
-          const spawnMode =
-            childVisible === undefined ? "session" : childVisible ? "session" : "run";
           await registerSubagentRun(
             {
               runId: start.runId,
@@ -226,8 +224,9 @@ export async function dispatchSessionsSendFollowup(
               // The completion receipt names the child as its session does.
               label: options.targetSession?.label,
               cleanup: "keep",
-              spawnMode,
+              spawnMode: "session",
               followupReceipt: true,
+              hiddenFollowup: childVisible === false ? true : undefined,
               expectsCompletionMessage: Boolean(completionTurn),
               completionTarget: completionTurn ? "parent" : undefined,
               completionRequesterSessionId: replyContext.requesterSession?.sessionId,

@@ -169,12 +169,12 @@ function getEndedSubagentTaskScopes(childSessionKey: string, childAgentId?: stri
         isYieldedSubagentRun(run) ||
         run.suppressAnnounceReason === "steer-restart",
     ) ||
-    runs.every((run) => run.spawnMode === "session")
+    runs.every((run) => run.spawnMode === "session" && run.hiddenFollowup !== true)
   ) {
     return undefined;
   }
   const needsVisibilityCheck = runs.some(
-    (run) => run.followupReceipt === true && run.spawnMode === "session",
+    (run) => run.followupReceipt === true && run.hiddenFollowup !== true,
   );
   return {
     scopes: new Set(

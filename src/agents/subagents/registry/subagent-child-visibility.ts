@@ -15,7 +15,10 @@ export async function isSubagentChildVisible(
   }
   if (bindings.some((binding) => binding.status === "active")) {
     const runs = [...getSubagentRunsForChildSession(childSessionKey, childAgentId)];
-    if (runs.length > 0 && runs.every((run) => run.spawnMode !== "session")) {
+    if (
+      runs.length > 0 &&
+      runs.every((run) => run.spawnMode !== "session" || run.hiddenFollowup === true)
+    ) {
       return false;
     }
     return true;

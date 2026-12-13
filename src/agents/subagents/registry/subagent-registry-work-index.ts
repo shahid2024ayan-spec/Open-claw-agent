@@ -20,9 +20,7 @@ export function needsSubagentActivation(entry: SubagentRunRecord): boolean {
 }
 
 export function isKeepRunRetained(entry: SubagentRunRecord): boolean {
-  return (
-    entry.cleanup === "keep" && entry.spawnMode !== "session" && entry.followupReceipt !== true
-  );
+  return entry.cleanup === "keep" && entry.spawnMode !== "session";
 }
 
 export function subagentSweepAt(entry: SubagentRunRecord): number {

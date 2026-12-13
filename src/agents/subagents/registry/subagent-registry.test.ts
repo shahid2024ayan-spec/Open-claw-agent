@@ -1463,10 +1463,12 @@ describe("subagent registry seam flow", () => {
         controllerSessionKey: "agent:main:session:parent",
         requesterSessionKey: "agent:main:session:parent",
         requesterDisplayKey: "parent",
-        spawnMode: "run",
+        spawnMode: kind === "receipt" ? "session" : "run",
         cleanup: "keep",
         delivery: { status: "delivered" },
-        ...(kind === "receipt" ? { followupReceipt: true as const } : {}),
+        ...(kind === "receipt"
+          ? { followupReceipt: true as const, hiddenFollowup: true as const }
+          : {}),
         agentDir: `/tmp/agent-${kind}-retention`,
         workspaceDir: `/tmp/workspace-${kind}-retention`,
         createdAt: now - 20_000,

@@ -203,6 +203,7 @@ export type SubagentRunRecord = Omit<SubagentRunReadRecord, "execution" | "colle
   workspaceDir?: string;
   spawnMode?: SpawnSubagentMode;
   followupReceipt?: true;
+  hiddenFollowup?: true;
   archiveAtMs?: number;
   cleanupHandled?: boolean;
   suppressAnnounceReason?: "steer-restart" | "killed";
