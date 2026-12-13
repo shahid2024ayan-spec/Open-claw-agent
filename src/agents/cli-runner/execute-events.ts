@@ -33,6 +33,7 @@ import { runAgentHarnessAfterToolCallHook } from "../harness/hook-helpers.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { resolveCliToolTerminalReason } from "../run-termination.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
+import { inferToolMetaFromArgsCore } from "../tool-display.js";
 import { isToolResultError } from "../tool-result-error.js";
 import { cliAssistantItemId } from "./assistant-identity.js";
 import type { CliToolTracking } from "./execute-tool-tracking.js";
@@ -108,10 +109,17 @@ export function createCliEventHandlers(params: {
     },
     execution?: { args: unknown; requestedArgs?: unknown },
   ) => {
+    const name = stripOpenClawMcpToolPrefix(data.name);
+    const args = execution ? execution.args : data.args;
     let item = projectAgentToolActivity({
       ...data,
-      name: stripOpenClawMcpToolPrefix(data.name),
-      args: execution ? execution.args : data.args,
+      name,
+      args,
+      meta:
+        data.meta ??
+        inferToolMetaFromArgsCore(name, args, {
+          detailMode: runParams.toolProgressDetail ?? "explain",
+        }),
     });
     if (execution?.args === undefined && execution?.requestedArgs !== undefined) {
       // Requested arguments can identify a quiet poll without proving command execution.
