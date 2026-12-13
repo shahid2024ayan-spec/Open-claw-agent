@@ -82,6 +82,8 @@ export type MediaUnderstandingProvider = MediaUnderstandingProviderMetadata & {
   inheritConfiguredImageCapability?: boolean;
   /** Narrow capability-less shared entries; undefined preserves all effective capabilities. */
   sharedEntryCapabilities?: MediaUnderstandingCapability[];
+  /** Capabilities for which automatic selection never picks this provider; an entry or `--model` that names it still runs. */
+  explicitSelectionOnly?: MediaUnderstandingCapability[];
   resolveAuth?: (
     ctx: MediaUnderstandingProviderAuthContext,
   ) => MediaUnderstandingProviderAuthResult | null | undefined;

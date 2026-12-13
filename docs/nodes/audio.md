@@ -52,6 +52,8 @@ Auto-detected whisper.cpp keeps its normal model-run logs enabled so OpenClaw ca
 Gemini CLI and Antigravity are not auto-detected for media understanding. Audio
 does not use a CLI fallback beyond the local binaries above.
 
+llmman is not part of auto-detection. It has no default speech model, so it runs only for an explicit `tools.media.models` entry or `--model llmman/<model>`.
+
 To disable auto-detection, set `tools.media.audio.enabled: false`. To customize, add capability-tagged entries to `tools.media.models`.
 
 <Note>
@@ -75,6 +77,7 @@ Run `openclaw infer audio providers` to see providers on this host.
 | `elevenlabs` | [elevenlabs](/plugins/reference/elevenlabs) | Included in OpenClaw                                            | `scribe_v2`                     |
 | `google`     | [google](/plugins/reference/google)         | Included in OpenClaw                                            | `gemini-3-flash-preview`        |
 | `groq`       | [groq](/plugins/reference/groq)             | [Install separately](/plugins/reference/groq#distribution)      | `whisper-large-v3-turbo`        |
+| `llmman`     | [llmman](/plugins/reference/llmman)         | Included in OpenClaw                                            | Not declared                    |
 | `mistral`    | [mistral](/plugins/reference/mistral)       | [Install separately](/plugins/reference/mistral#distribution)   | `voxtral-mini-latest`           |
 | `openai`     | [openai](/plugins/reference/openai)         | Included in OpenClaw                                            | `gpt-transcribe`                |
 | `openrouter` | [openrouter](/plugins/reference/openrouter) | Included in OpenClaw                                            | `openai/whisper-large-v3-turbo` |
@@ -296,6 +299,7 @@ provider-wide rather than scoped to the audio model entry.
 - Groq setup details: [Groq](/providers/groq).
 - Deepgram picks up `DEEPGRAM_API_KEY` when `provider: "deepgram"` is used. Setup details: [Deepgram](/providers/deepgram).
 - Mistral setup details: [Mistral](/providers/mistral).
+- llmman runs speech models on your own server (`provider: "llmman"` with a `model`). It is never auto-detected: a host that uses llmman only for chat keeps its current transcription provider or local CLI. Setup details: [llmman](/providers/llmman#speech-to-text).
 - SenseAudio picks up `SENSEAUDIO_API_KEY` when `provider: "senseaudio"` is used. Setup details: [SenseAudio](/providers/senseaudio).
 - Audio providers can use defaults under `tools.media.audio` or override `baseUrl`, `headers`, `providerOptions`, and limits on their `tools.media.models[]` entry.
 - Leave `tools.media.audio.language` unset for language autodetection. Auto-detected whisper.cpp transcribes as English unless a language is set; set `language: "auto"` to have it detect the spoken language (English-only `*.en` models stay English). Deepgram batch models default to English; set `providerOptions.deepgram.detect_language: true` to autodetect. Provider transcription requests omit the implicit “Transcribe the audio.” prompt, including when English is selected; explicit custom prompts and language hints are preserved. Use transcription prompts for context or spelling in the audio's language, not instructions to the downstream agent.
