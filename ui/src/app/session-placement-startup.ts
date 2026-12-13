@@ -45,6 +45,8 @@ export type ApplicationPlacementStartupStatus = {
   readonly startedAt: number;
   readonly error?: string;
   readonly retryable?: boolean;
+  /** The Gateway refused this unsent turn, so its content can return to the composer. */
+  readonly editable?: true;
   readonly discardAndReload?: () => void;
   readonly initialTurn?: ChatQueueItem;
   readonly action?: "retry";
@@ -75,7 +77,7 @@ export type ApplicationPlacementStartup = {
   resumeRecovery: () => void;
   start: (input: PlacementStartupInput) => void;
   retry: (sessionKey: string) => void;
-  discard: (sessionKey: string) => void;
+  discard: (sessionKey: string, messageId?: string) => void;
   pause: (sessionKey: string, error: string, recovery: PlacementStartupRecoveryAccess) => void;
   subscribe: (listener: () => void) => () => void;
   dispose: () => void;
@@ -338,13 +340,13 @@ export function createApplicationPlacementStartup(
     },
     // New Session confirms its initial save before handing a persistent start to this owner.
     start: (input) => resumeRecovery({ input, persisted: input.persistRecovery }),
-    discard(sessionKey) {
+    discard(sessionKey, messageId) {
       if (runtime) {
-        runtime.discard(sessionKey);
+        runtime.discard(sessionKey, messageId);
         return;
       }
       const pending = preRuntimeEntries.get(sessionKey)?.();
-      if (!pending) {
+      if (!pending || (messageId !== undefined && pending.input.recovery.messageId !== messageId)) {
         return;
       }
       const current = capturePlacementStartupConnection(gateway, pending.input.recovery);

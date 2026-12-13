@@ -292,6 +292,7 @@ export function createChatViewFrame(
           id: props.placementStartup.initialTurn.id,
           waitingForPlacement: props.placementStartup.phase !== "sending",
           onAction: props.connected ? props.onRetrySessionPlacementStartup : undefined,
+          onEdit: props.onEditSessionPlacementStartup,
           onDiscard: props.onDiscardSessionPlacementStartup,
         }
       : undefined,

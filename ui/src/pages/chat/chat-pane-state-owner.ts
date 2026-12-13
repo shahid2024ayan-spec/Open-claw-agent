@@ -72,6 +72,7 @@ import { getTranscriptState } from "./components/chat-thread-interactions.ts";
 import { createChatTranscript } from "./components/chat-transcript-controller.ts";
 import type { ComposerActivityLayout } from "./components/chat-transcript-layout-owner.ts";
 import type { SessionDiscussionPanelConfig } from "./components/session-discussion-panel.tsx";
+import { moveUnsentInitialTurnToComposer } from "./placement-startup-edit.ts";
 import {
   canAutoFollowChat,
   handleChatScrollTakeover,
@@ -647,6 +648,11 @@ export abstract class ChatPaneStateOwner {
     const sessionKey = this.state?.sessionKey;
     if (sessionKey) {
       this.context.placementStartup.retry(sessionKey);
+    }
+  };
+  protected readonly editSessionPlacementStartup = () => {
+    if (this.state) {
+      moveUnsentInitialTurnToComposer(this.state, this.context.placementStartup);
     }
   };
   protected readonly discardSessionPlacementStartup = () => {

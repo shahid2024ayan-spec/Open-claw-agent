@@ -33,6 +33,7 @@ const ChatPlacementStartupNotice = lazy(() => import("./chat-view-notices-conten
 export type ChatPlacementStartupNoticeProps = {
   placementStartup?: ApplicationPlacementStartupStatus | null;
   onRetrySessionPlacementStartup?: () => void;
+  onEditSessionPlacementStartup?: () => void;
   onDiscardSessionPlacementStartup?: () => void;
   /** App-wide guest welcome setup, shown beside the composer of the route's chat. */
   guestWelcome?: GuestWelcomeHandle;

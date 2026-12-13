@@ -66,7 +66,7 @@ type PlacementStartupEntry = {
     | { kind: "running"; recovery: SessionPlacementPendingRecovery }
     | { kind: "waiting"; recovery: SessionPlacementPendingRecovery }
     | { kind: "cancelled"; recovery: SessionPlacementRecovery }
-    | { kind: "paused"; recovery: SessionPlacementPausedRecovery };
+    | { kind: "paused"; recovery: SessionPlacementPausedRecovery; refused?: true };
   readonly owner: PlacementStartupOwner;
   readonly attachments: ChatAttachment[];
   readonly persistRecovery: boolean;
@@ -183,7 +183,11 @@ export default function createApplicationPlacementStartupRuntime(
           return;
         }
         if (result.status === "paused") {
-          entry.work = { kind: "paused", recovery: result.recovery };
+          entry.work = {
+            kind: "paused",
+            recovery: result.recovery,
+            ...(result.refused ? { refused: true as const } : {}),
+          };
           publish();
           handleGatewaySnapshot(params.gateway.snapshot);
           return;
@@ -419,15 +423,23 @@ export default function createApplicationPlacementStartupRuntime(
           ? {
               ...(error ? { error } : {}),
               retryable: !reconnecting && !cancelled,
+              ...(entry.work.kind === "paused" && entry.work.refused && !reconnecting
+                ? { editable: true as const }
+                : {}),
               ...(!cancelled ? { action: "retry" as const } : {}),
             }
           : {}),
       };
     },
     start,
-    discard(sessionKey) {
+    discard(sessionKey, messageId) {
       const entry = findEntry(sessionKey)?.entry;
-      if (!entry || !entry.retainsConnection() || !ownsRecovery(entry)) {
+      if (
+        !entry ||
+        !entry.retainsConnection() ||
+        !ownsRecovery(entry) ||
+        (messageId !== undefined && entry.owner.messageId !== messageId)
+      ) {
         return;
       }
       clearSessionPlacementRecovery(

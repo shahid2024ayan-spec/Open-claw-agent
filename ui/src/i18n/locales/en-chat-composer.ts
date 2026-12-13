@@ -220,6 +220,10 @@ const catalog = {
       notSent: "Not sent",
       retry: "Retry",
       retryQueuedMessage: "Retry queued message",
+      edit: "Edit",
+      editUnsentMessage: "Move this message and its files back to the composer to change them.",
+      editComposerBusy:
+        "Send or clear the message you’re writing first. The unsent message is unchanged.",
       discard: "Discard",
       discardPendingMessage:
         "Discard this local copy. This does not cancel a message already received by the Gateway.",

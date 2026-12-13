@@ -473,6 +473,7 @@ describe("session placement startup", () => {
         status: "send-definitive-rejected",
         error: "message rejected",
         messageId: expect.any(String),
+        ...(replaced ? {} : { refused: true }),
       });
       if (replaced) {
         expect(request.mock.calls.map(([method]) => method)).toEqual([
@@ -485,6 +486,82 @@ describe("session placement startup", () => {
       }
     },
   );
+
+  it.each([
+    ["keeps the folder", "device-1", "physical-startup-session", false],
+    ["leaves a folder on another device", "device-2", "physical-startup-session", false],
+    ["leaves a replacement session", "device-1", "replacement-session", false],
+    ["reclaims a device session without a folder", undefined, "physical-startup-session", true],
+  ])(
+    "%s after a refused device-folder first turn",
+    async (_name, folderDeviceId, describedSessionId, reclaims) => {
+      const sessionRow = (sessionId: string) => ({
+        session: {
+          ...placement("provisioning"),
+          sessionId,
+          ...(folderDeviceId
+            ? { deviceFolder: { deviceId: folderDeviceId, path: "/srv/project" } }
+            : {}),
+        },
+      });
+      const request = gatewayRequest({
+        "sessions.dispatch": () => new Promise(() => {}),
+        "sessions.describe": vi
+          .fn()
+          .mockReturnValueOnce(sessionRow(params.sessionId))
+          .mockReturnValue(sessionRow(describedSessionId)),
+        "chat.send": () => {
+          throw new GatewayRequestError({
+            code: "INVALID_REQUEST",
+            message: "message rejected",
+            retryable: false,
+          });
+        },
+        "sessions.reclaim": () => ({ ok: true }),
+      });
+
+      await expect(
+        start(request, { target: { kind: "device", deviceId: "device-1" } }),
+      ).resolves.toEqual({
+        status: "send-definitive-rejected",
+        error: "message rejected",
+        messageId: expect.any(String),
+        refused: true,
+      });
+      expect(request.mock.calls.map(([method]) => method)).toEqual([
+        "sessions.dispatch",
+        "sessions.describe",
+        "chat.send",
+        "sessions.describe",
+        ...(reclaims ? ["sessions.reclaim"] : []),
+      ]);
+    },
+  );
+
+  it("reclaims a device-folder placement when an accepted first turn fails", async () => {
+    const request = gatewayRequest({
+      "sessions.dispatch": () => new Promise(() => {}),
+      "sessions.describe": () => ({
+        session: {
+          ...placement("active"),
+          sessionId: params.sessionId,
+          deviceFolder: { deviceId: "device-1", path: "/srv/project" },
+        },
+      }),
+      "chat.send": () => ({ runId: "run-1", status: "error", summary: "failed" }),
+      "sessions.reclaim": () => ({ ok: true }),
+    });
+
+    await expect(
+      start(request, { target: { kind: "device", deviceId: "device-1" } }),
+    ).resolves.toMatchObject({ status: "send-definitive-rejected" });
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      "sessions.dispatch",
+      "sessions.describe",
+      "chat.send",
+      "sessions.reclaim",
+    ]);
+  });
 
   it("reclaims the worker without sending when recovery cannot enter the sending phase", async () => {
     const request = replies(placement("active"), { session: placement("active") }, { ok: true });

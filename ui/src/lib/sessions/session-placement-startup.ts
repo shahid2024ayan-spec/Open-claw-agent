@@ -45,7 +45,13 @@ type SessionPlacementStartOutcome =
   | { status: "dispatch-rejected"; error: string }
   | { status: "session-missing"; error: string }
   | { status: "send-not-started"; error: string; messageId: string }
-  | { status: "send-definitive-rejected"; error: string; messageId: string }
+  | {
+      status: "send-definitive-rejected";
+      error: string;
+      messageId: string;
+      /** The Gateway refused the message before accepting it. */
+      refused?: true;
+    }
   | { status: "send-rejected"; error: string; messageId: string; retryAfterMs: number };
 
 type PlacementReadResult =
@@ -467,16 +473,34 @@ export async function startSessionPlacementInitialTurn(
       error: "Session identity is unavailable. Retry.",
     };
   }
+  // A device folder belongs to the session the Gateway created, not to a refused message.
+  // Reclaim addresses the key, so it must never reach a replacement or moved placement.
+  const refusedPlacementCleanup = async (): Promise<"keep" | "reclaim"> => {
+    if (params.target.kind !== "device") {
+      return "reclaim";
+    }
+    try {
+      const described = await requests.describe({ key: params.key }, { refresh: true, client });
+      const session = described?.session;
+      return session?.sessionId === sessionId && !session.deviceFolder ? "reclaim" : "keep";
+    } catch {
+      return "reclaim";
+    }
+  };
   const rejectBeforeDelivery = async (
     error: string,
     status: "send-not-started" | "send-definitive-rejected",
+    refused = false,
   ): Promise<SessionPlacementStartOutcome> => {
     const cleanupError =
-      params.mode === "resend" ? undefined : await reclaimSessionPlacement(client, params);
+      params.mode === "resend" || (refused && (await refusedPlacementCleanup()) === "keep")
+        ? undefined
+        : await reclaimSessionPlacement(client, params);
     return {
       status,
       messageId,
       error: cleanupError ? `${error}; cleanup failed: ${cleanupError}` : error,
+      ...(refused ? { refused: true as const } : {}),
     };
   };
   if (!beforeSend(sessionId)) {
@@ -534,7 +558,7 @@ export async function startSessionPlacementInitialTurn(
       return rejectBeforeDelivery(formatUiError(error), "send-not-started");
     }
     if (!isAmbiguousDispatchError(error)) {
-      return rejectBeforeDelivery(formatUiError(error), "send-definitive-rejected");
+      return rejectBeforeDelivery(formatUiError(error), "send-definitive-rejected", true);
     }
     return {
       status: "send-rejected",

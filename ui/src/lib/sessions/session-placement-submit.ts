@@ -18,7 +18,7 @@ import {
 export type SessionPlacementDraftAdvanceResult =
   | { status: "started"; messageId: string }
   | { status: "pending"; recovery: SessionPlacementPendingRecovery; retryAfterMs: number }
-  | { status: "paused"; recovery: SessionPlacementPausedRecovery }
+  | { status: "paused"; recovery: SessionPlacementPausedRecovery; refused?: true }
   | { status: "cancelled"; cleanupError?: string }
   | { status: "interrupted" }
   | { status: "ownership-lost" };
@@ -45,9 +45,11 @@ export async function advanceSessionPlacementDraft(params: {
   const pause = (
     error: string,
     reason: SessionPlacementPausedRecovery["reason"] = "not-sent",
+    refused = false,
   ): SessionPlacementDraftAdvanceResult => ({
     status: "paused",
     recovery: pauseSessionPlacementRecovery(recovery, error, persistRecovery, reason).recovery,
+    ...(refused ? { refused: true as const } : {}),
   });
   // Dispatch and send require both fences. After accepted delivery, inspect
   // them separately so lifecycle interruption is not reported as takeover.
@@ -163,13 +165,11 @@ export async function advanceSessionPlacementDraft(params: {
     };
   }
   if ("error" in placementStart) {
+    const rejected = placementStart.status === "send-definitive-rejected";
     return pause(
       placementStart.error,
-      placementStart.status === "send-not-started"
-        ? "not-sent"
-        : placementStart.status === "send-definitive-rejected"
-          ? "rejected"
-          : "not-sent",
+      rejected ? "rejected" : "not-sent",
+      rejected && placementStart.refused === true,
     );
   }
   if (!params.isLifecycleCurrent()) {

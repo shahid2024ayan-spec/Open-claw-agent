@@ -414,6 +414,10 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onRetrySessionPlacementStartup: placementStartup?.retryable
         ? this.retrySessionPlacementStartup
         : undefined,
+      onEditSessionPlacementStartup:
+        placementStartup?.editable && placementStartup.initialTurn
+          ? this.editSessionPlacementStartup
+          : undefined,
       onDiscardSessionPlacementStartup: placementStartup?.initialTurn
         ? this.discardSessionPlacementStartup
         : undefined,

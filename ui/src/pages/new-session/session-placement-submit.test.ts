@@ -96,6 +96,39 @@ describe("session placement draft advancement", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([
+    [
+      "refused",
+      () => {
+        throw new GatewayRequestError({
+          code: "INVALID_REQUEST",
+          message: "message rejected",
+          retryable: false,
+        });
+      },
+    ],
+    ["accepted and failed", () => ({ runId: "run-1", status: "error", summary: "failed" })],
+  ])("marks only a refused first turn as refused (%s)", async (outcome, send) => {
+    const recovery = recoveryRecord("agent:cloud:refused", "run remotely");
+    const request = vi.fn(async (method: string) => {
+      if (method === "chat.send") {
+        return send();
+      }
+      return method === "sessions.dispatch"
+        ? { placement: { state: "active", environmentId: "environment-1" } }
+        : method === "sessions.describe"
+          ? { session: { placement: { state: "active", environmentId: "environment-1" } } }
+          : {};
+    });
+
+    const result = await advanceSessionPlacementDraft(request, recovery, {
+      persistRecovery: false,
+    });
+
+    expect(result).toMatchObject({ status: "paused", recovery: { reason: "rejected" } });
+    expect("refused" in result && result.refused === true).toBe(outcome === "refused");
+  });
+
   it("preserves a recovered session when recovery storage becomes unavailable", async () => {
     const recovery = recoveryRecord("agent:cloud:recovered", "resume remotely", {
       phase: "sending",

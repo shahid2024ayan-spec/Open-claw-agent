@@ -20,6 +20,7 @@ export type ChatSendStatusActions = {
     label?: string;
     waitingForPlacement?: boolean;
     onAction?: () => void;
+    onEdit?: () => void;
     onDiscard?: () => void;
   };
 };
@@ -27,7 +28,7 @@ export type ChatSendStatusActions = {
 type SendStatus = ReturnType<typeof readPendingSendStatus>;
 
 function SendStatusAction(props: {
-  kind: "retry" | "discard";
+  kind: "retry" | "edit" | "discard";
   id: string;
   callback?: (id: string) => void;
   label?: string;
@@ -42,7 +43,13 @@ function SendStatusAction(props: {
           aria-label={
             props.kind === "retry" ? (props.label ?? t("chat.queue.retryQueuedMessage")) : undefined
           }
-          title={props.kind === "discard" ? t("chat.queue.discardPendingMessage") : undefined}
+          title={
+            props.kind === "discard"
+              ? t("chat.queue.discardPendingMessage")
+              : props.kind === "edit"
+                ? t("chat.queue.editUnsentMessage")
+                : undefined
+          }
           onClick={(event: MouseEvent) => {
             // Chromium may retarget click 2 to the next row after removal.
             if (props.kind === "retry" || event.detail <= 1) {
@@ -52,7 +59,9 @@ function SendStatusAction(props: {
         >
           {props.kind === "retry"
             ? (props.label ?? t("chat.queue.retry"))
-            : t("chat.queue.discard")}
+            : props.kind === "edit"
+              ? t("chat.queue.edit")
+              : t("chat.queue.discard")}
         </button>
       </span>
     </Show>
@@ -128,6 +137,11 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
             id={status().id}
             callback={retry()}
             label={action()?.label}
+          />
+          <SendStatusAction
+            kind="edit"
+            id={status().id}
+            callback={needsReview() ? action()?.onEdit : undefined}
           />
           <SendStatusAction kind="discard" id={status().id} callback={discard()} />
         </span>
