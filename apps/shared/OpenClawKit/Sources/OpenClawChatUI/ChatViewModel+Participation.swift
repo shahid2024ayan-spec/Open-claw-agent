@@ -118,9 +118,20 @@ extension OpenClawChatViewModel {
     func resolveSessionSuggestion(_ suggestion: OpenClawSessionSuggestion, resolution: String) async -> Bool {
         let target = self.currentSessionTarget
         guard self.sessionParticipation.suggestions.target == target, self.sessionParticipation.suggestions.canResolve,
+              self.sessionParticipation.suggestions.pending.contains(suggestion),
               self.sessionParticipation.suggestions.resolving.insert(suggestion.id).inserted
         else { return false }
-        defer { self.sessionParticipation.suggestions.resolving.remove(suggestion.id) }
+        let session = self.currentSessionSnapshot()
+        let listing = self.sessionParticipation.suggestionsTask
+        func ownsResolution() -> Bool {
+            self.sessionParticipation.suggestions.target == target &&
+                self.sessionParticipation.suggestionsTask == listing
+        }
+        defer {
+            if ownsResolution() {
+                self.sessionParticipation.suggestions.resolving.remove(suggestion.id)
+            }
+        }
         let params = [
             "sessionKey": AnyCodable(suggestion.sessionKey),
             "agentId": AnyCodable(suggestion.agentId),
@@ -135,12 +146,17 @@ extension OpenClawChatViewModel {
             guard let lease = await self.transport.acquireCollaborationRouteLease(),
                   lease.supports("session.suggestions.resolve") else { throw CancellationError() }
             let resolved = try await lease.request(request, as: OpenClawSessionSuggestionResult.self)
-            guard self.sessionParticipation.suggestions.target == target else { return false }
+            guard self.isCurrentSession(session), ownsResolution() else { return false }
             self.sessionParticipation.suggestions.apply(resolved.suggestion)
-            if resolution == "edit" { self.input = suggestion.text }
+            if resolution == "edit" {
+                self.editComposerDraft { current in
+                    current.utf8.elementsEqual(suggestion.text.utf8)
+                        ? current : OpenClawChatComposerDraft.appending(suggestion.text, to: current)
+                }
+            }
             return true
         } catch {
-            guard self.sessionParticipation.suggestions.target == target else { return false }
+            guard self.isCurrentSession(session), ownsResolution() else { return false }
             self.errorText = String(localized: "Couldn’t update the suggestion. Try again.")
             return false
         }
