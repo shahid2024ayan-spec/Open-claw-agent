@@ -173,7 +173,9 @@ function getEndedSubagentTaskScopes(childSessionKey: string, childAgentId?: stri
   ) {
     return undefined;
   }
-  const needsVisibilityCheck = runs.some((run) => run.followupReceipt === true);
+  const needsVisibilityCheck = runs.some(
+    (run) => run.followupReceipt === true && run.spawnMode === "session",
+  );
   return {
     scopes: new Set(
       runs.flatMap((run) => [
